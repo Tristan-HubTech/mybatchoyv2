@@ -25,7 +25,8 @@ import {
   SkeletonList,
   StatusBadge,
 } from '../components/UI';
-import { MfaSetupModal, RegenerateBackupCodesModal } from '../components/MfaSetupModal';
+import { MfaSetupModal } from '../components/MfaSetupModal';
+import { RegenerateBackupCodesModal } from '../components/RegenerateBackupCodesModal';
 
 interface SupplierOrderLine {
   item_name: string | null;
@@ -346,7 +347,7 @@ export const SupplierPortalScreen: React.FC = () => {
                   label="Pending POs"
                   value={kpis.pending}
                   icon="time-outline"
-                  accent={COLORS.warning}
+                  accentColor={COLORS.warning}
                 />
               </View>
               <View style={styles.kpiCell}>
@@ -354,7 +355,7 @@ export const SupplierPortalScreen: React.FC = () => {
                   label="Active Deliveries"
                   value={kpis.activeDeliveries}
                   icon="car-outline"
-                  accent={COLORS.secondary}
+                  accentColor={COLORS.secondary}
                 />
               </View>
               <View style={styles.kpiCell}>
@@ -362,7 +363,7 @@ export const SupplierPortalScreen: React.FC = () => {
                   label="Delivered"
                   value={kpis.delivered}
                   icon="checkmark-done-outline"
-                  accent={COLORS.success}
+                  accentColor={COLORS.success}
                 />
               </View>
               <View style={styles.kpiCell}>
@@ -370,7 +371,7 @@ export const SupplierPortalScreen: React.FC = () => {
                   label="Total Assigned"
                   value={kpis.total}
                   icon="cart-outline"
-                  accent={COLORS.primary}
+                  accentColor={COLORS.primary}
                 />
               </View>
             </View>
