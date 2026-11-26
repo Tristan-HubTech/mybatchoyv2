@@ -6,14 +6,17 @@ use App\Http\Controllers\Controller;
 use App\Mail\PasswordResetCode;
 use App\Models\AuditLog;
 use App\Models\BusinessSetting;
+use App\Models\OwnerMfaChallenge;
 use App\Models\User;
 use App\Services\ActiveSessionManager;
 use App\Services\MailTransportGuard;
+use App\Services\MfaService;
 use App\Services\PermissionService;
 use App\Services\TechnicalAuditLogger;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
@@ -65,7 +68,12 @@ class AuthApiController extends Controller
         }
 
         $user = User::with(['role', 'supplier'])
-            ->whereRaw('LOWER(username) = ?', [$username])
+            ->where(function ($query) use ($username): void {
+                $query->whereRaw('LOWER(username) = ?', [$username]);
+                if (filter_var($username, FILTER_VALIDATE_EMAIL) !== false) {
+                    $query->orWhereRaw('LOWER(email) = ?', [$username]);
+                }
+            })
             ->first();
 
         $supplierBlocked = $user && $user->isSupplier() && (
@@ -84,6 +92,38 @@ class AuthApiController extends Controller
         }
 
         $deviceName = trim((string) ($credentials['device_name'] ?? 'MyBatchoy Mobile'));
+
+        RateLimiter::clear($ipKey);
+        RateLimiter::clear($accountKey);
+
+        if ($user->hasMfaEnabled()) {
+            $plainSecret = Str::random(48);
+            $challenge = DB::transaction(function () use ($user, $plainSecret): OwnerMfaChallenge {
+                OwnerMfaChallenge::where('user_id', $user->id)
+                    ->where('purpose', 'api_login_mfa')
+                    ->whereNull('used_at')
+                    ->delete();
+
+                return OwnerMfaChallenge::create([
+                    'user_id' => $user->id,
+                    'code_hash' => hash('sha256', $plainSecret),
+                    'purpose' => 'api_login_mfa',
+                    'expires_at' => now()->addMinutes(5),
+                ]);
+            });
+
+            $this->recordAuthEvent($request, $user, 'login_mfa_challenge', 'API MFA verification challenge issued for mobile login.');
+
+            return response()
+                ->json([
+                    'message' => 'Multi-factor authentication verification is required.',
+                    'mfa_required' => true,
+                    'mfa_token' => $challenge->id . '|' . $plainSecret,
+                    'expires_in_seconds' => 300,
+                ])
+                ->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+        }
+
         $claimed = $sessions->claimForApi(
             $user,
             $request,
@@ -91,18 +131,110 @@ class AuthApiController extends Controller
             fn ($expiresAt) => $user->createToken($deviceName !== '' ? $deviceName : 'MyBatchoy Mobile', ['*'], $expiresAt)
         );
 
-        RateLimiter::clear($ipKey);
-        RateLimiter::clear($accountKey);
-
         $user->forceFill(['last_login_at' => now()])->save();
         $this->recordAuthEvent($request, $user, 'login', 'User signed in via mobile application.');
 
         return response()->json([
             'message' => 'Authenticated successfully.',
+            'mfa_required' => false,
+            'mfa_enrollment_required' => $user->requiresMfaEnrollment(),
             'token' => $claimed['token']->plainTextToken,
             'token_type' => 'Bearer',
             'expires_at' => $claimed['expires_at']->toIso8601String(),
             'session_timeout_minutes' => $claimed['timeout_minutes'],
+            'user' => self::formatUser($user),
+        ]);
+    }
+
+    public function verifyMfa(Request $request, ActiveSessionManager $sessions, MfaService $mfa): JsonResponse
+    {
+        $validated = $request->validate([
+            'mfa_token' => 'required|string|max:200',
+            'code' => 'required|string|max:32',
+            'device_name' => 'nullable|string|max:100',
+        ]);
+
+        $tokenIpKey = 'api-mfa-token:ip:' . $request->ip();
+        if (RateLimiter::tooManyAttempts($tokenIpKey, 20)) {
+            throw ValidationException::withMessages([
+                'mfa_token' => ['Too many MFA verification attempts. Please sign in again later.'],
+            ]);
+        }
+
+        $parts = explode('|', (string) $validated['mfa_token'], 2);
+        if (count($parts) !== 2 || !ctype_digit($parts[0]) || $parts[1] === '') {
+            RateLimiter::hit($tokenIpKey, self::DECAY_SECONDS);
+            throw ValidationException::withMessages([
+                'mfa_token' => ['The MFA challenge token is invalid or expired.'],
+            ]);
+        }
+
+        $challenge = OwnerMfaChallenge::with('user.role', 'user.supplier')
+            ->whereKey((int) $parts[0])
+            ->where('purpose', 'api_login_mfa')
+            ->whereNull('used_at')
+            ->where('expires_at', '>', now())
+            ->first();
+
+        if (!$challenge || !hash_equals((string) $challenge->code_hash, hash('sha256', $parts[1]))) {
+            RateLimiter::hit($tokenIpKey, self::DECAY_SECONDS);
+            throw ValidationException::withMessages([
+                'mfa_token' => ['The MFA challenge token is invalid or expired. Please sign in again.'],
+            ]);
+        }
+
+        $user = $challenge->user;
+        $supplierBlocked = $user && $user->isSupplier() && (
+            !$user->supplier_id
+            || !$user->supplier()->where('is_active', true)->exists()
+        );
+
+        if (!$user || !$user->is_active || $supplierBlocked || !$user->hasMfaEnabled()) {
+            RateLimiter::hit($tokenIpKey, self::DECAY_SECONDS);
+            throw ValidationException::withMessages([
+                'mfa_token' => ['This account cannot complete MFA sign-in.'],
+            ]);
+        }
+
+        $deviceName = trim((string) ($validated['device_name'] ?? 'MyBatchoy Mobile'));
+
+        $result = DB::transaction(function () use ($challenge, $mfa, $user, $request, $validated, $sessions, $deviceName): array {
+            $lockedChallenge = OwnerMfaChallenge::whereKey($challenge->id)
+                ->whereNull('used_at')
+                ->where('expires_at', '>', now())
+                ->lockForUpdate()
+                ->first();
+
+            if (!$lockedChallenge) {
+                throw ValidationException::withMessages([
+                    'mfa_token' => ['The MFA challenge token has already been used or expired.'],
+                ]);
+            }
+
+            $mfaResult = $mfa->verifyCodeOrBackupCode($user, $request, (string) $validated['code'], 'api_login', 'code');
+            $lockedChallenge->forceFill(['used_at' => now()])->save();
+
+            $claimed = $sessions->claimForApi(
+                $user,
+                $request,
+                $deviceName,
+                fn ($expiresAt) => $user->createToken($deviceName !== '' ? $deviceName : 'MyBatchoy Mobile', ['*'], $expiresAt)
+            );
+
+            return ['claimed' => $claimed, 'mfa' => $mfaResult];
+        });
+
+        RateLimiter::clear($tokenIpKey);
+        $user->forceFill(['last_login_at' => now()])->save();
+        $this->recordAuthEvent($request, $user, 'login', "User signed in via mobile application with MFA ({$result['mfa']['method']}).");
+
+        return response()->json([
+            'message' => 'Authenticated successfully.',
+            'mfa_verified_via' => $result['mfa']['method'],
+            'token' => $result['claimed']['token']->plainTextToken,
+            'token_type' => 'Bearer',
+            'expires_at' => $result['claimed']['expires_at']->toIso8601String(),
+            'session_timeout_minutes' => $result['claimed']['timeout_minutes'],
             'user' => self::formatUser($user),
         ]);
     }
@@ -273,6 +405,8 @@ class AuthApiController extends Controller
             ])->save();
 
             DB::table('password_resets')->where('email', $email)->delete();
+            OwnerMfaChallenge::where('user_id', $user->id)->whereNull('used_at')->delete();
+            Cache::forget("mfa:enrollment:user:{$user->id}");
             app(ActiveSessionManager::class)->invalidateAllForUser($user);
 
             AuditLog::create([
@@ -322,7 +456,11 @@ class AuthApiController extends Controller
             'supplier_name' => $user->supplier?->name,
             'permission_groups' => PermissionService::permissionGroupsForRole($roleName),
             'is_active' => (bool) $user->is_active,
-            'mfa_enabled' => (bool) $user->mfa_enabled,
+            'mfa_enabled' => $user->hasMfaEnabled(),
+            'mfa_required' => (bool) $user->mfa_required,
+            'mfa_enrollment_required' => $user->requiresMfaEnrollment(),
+            'mfa_confirmed_at' => $user->mfa_confirmed_at?->toIso8601String(),
+            'backup_codes_remaining' => $user->remainingBackupCodesCount(),
             'last_login_at' => $user->last_login_at?->toIso8601String(),
             'created_at' => $user->created_at?->toIso8601String(),
         ];

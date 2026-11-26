@@ -3,9 +3,13 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\DashboardController;
+use App\Models\BusinessAccessRequest;
 use App\Models\InventoryItem;
 use App\Models\InventoryTransaction;
 use App\Models\Purchase;
+use App\Models\Role;
+use App\Models\StockAdjustmentRequest;
+use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -115,7 +119,22 @@ class DashboardApiController extends DashboardController
                     'purchase_date' => $purchase->purchase_date?->format('Y-m-d'),
                     'items_count' => (int) $purchase->items_count,
                     'total_amount' => (float) $purchase->total_amount,
+                    'fulfillment_mode' => $purchase->fulfillment_mode ?? 'direct_received',
+                    'supplier_status' => $purchase->supplier_status ?? 'confirmed',
+                    'delivery_status' => $purchase->delivery_status ?? 'delivered',
+                    'received_in_inventory' => (bool) ($purchase->received_in_inventory ?? true),
                 ]);
+
+            $staffRoleId = Role::where('name', 'staff')->value('id');
+            $pendingCounts = [
+                'adjustments' => StockAdjustmentRequest::where('status', 'pending')->count(),
+                'supplier_pos' => Purchase::where('supplier_status', 'pending')->count(),
+                'confirmed_po_receipts' => Purchase::where('supplier_status', 'confirmed')->where('received_in_inventory', false)->count(),
+                'access_requests' => BusinessAccessRequest::where('status', 'pending')->count(),
+                'staff_requests' => $staffRoleId
+                    ? User::where('role_id', $staffRoleId)->where('is_active', false)->whereNull('last_login_at')->count()
+                    : 0,
+            ];
 
             return response()->json([
                 'role' => 'owner',
@@ -134,6 +153,7 @@ class DashboardApiController extends DashboardController
                     'purchasing_expenses' => round($purchasingExpenses, 2),
                     'purchases_count' => $purchasesCount,
                 ],
+                'pending_counts' => $pendingCounts,
                 'urgent_items' => $urgentItems,
                 'charts' => [
                     'stock_movements' => [
@@ -184,6 +204,7 @@ class DashboardApiController extends DashboardController
                 'low_stock_count' => $lowStockCount,
                 'out_of_stock_count' => $outOfStockCount,
                 'period_movements_count' => $periodMovementsCount,
+                'pending_adjustment_requests' => StockAdjustmentRequest::where('requested_by', $staffUserId)->where('status', 'pending')->count(),
             ],
             'urgent_items' => $urgentItems,
             'charts' => [

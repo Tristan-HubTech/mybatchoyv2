@@ -23,12 +23,14 @@ export function isValidProductionApiUrl(url: string): boolean {
   try {
     const parsed = new URL(trimmed);
     const host = parsed.hostname.toLowerCase();
+    const isPrivate172 = /^172\.(1[6-9]|2\d|3[01])\./.test(host);
     if (
       host === 'localhost' ||
       host === '127.0.0.1' ||
       host === '10.0.2.2' ||
       host.startsWith('192.168.') ||
       host.startsWith('10.') ||
+      isPrivate172 ||
       host.endsWith('.example') ||
       host.includes('your-project') ||
       host.includes('your-production-domain') ||
@@ -142,11 +144,13 @@ function detectDefaultBaseUrl(): string {
 
   if (IS_DEV_MODE && Platform.OS === 'web' && typeof window !== 'undefined') {
     const host = (window.location?.hostname || '').toLowerCase();
+    const isPrivate172 = /^172\.(1[6-9]|2\d|3[01])\./.test(host);
     if (
       host === 'localhost' ||
       host === '127.0.0.1' ||
       host.startsWith('192.168.') ||
-      host.startsWith('10.')
+      host.startsWith('10.') ||
+      isPrivate172
     ) {
       return `http://${host}/Mybatchoy/public/api/v1`;
     }
@@ -162,6 +166,7 @@ let tokenLoaded = false;
 let memoryBaseUrl: string = DEFAULT_BASE_URL;
 let baseUrlLoaded = false;
 let unauthorizedHandler: ((reason?: string) => void) | null = null;
+let mfaRequiredHandler: (() => void) | null = null;
 
 const responseCache = new Map<string, { timestamp: number; data: any }>();
 const inFlightGets = new Map<string, Promise<any>>();
@@ -173,6 +178,10 @@ export function clearApiCache(): void {
 
 export function setOnUnauthorized(handler: (reason?: string) => void) {
   unauthorizedHandler = handler;
+}
+
+export function setOnMfaRequired(handler: () => void) {
+  mfaRequiredHandler = handler;
 }
 
 export function generateIdempotencyKey(): string {
@@ -471,6 +480,13 @@ export async function apiRequest<T = any>(
             : `Request failed with status ${response.status}`);
 
         if (
+          !options.skipAuthRedirect &&
+          response.status === 403 &&
+          isJson &&
+          payload?.mfa_enrollment_required === true
+        ) {
+          mfaRequiredHandler?.();
+        } else if (
           !options.skipAuthRedirect &&
           (response.status === 401 ||
             (response.status === 403 &&

@@ -1,14 +1,20 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Modal,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
+  TouchableOpacity,
   View,
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../services/api';
 import { COLORS } from '../theme/colors';
+import { ActiveSessionRecord, SettingsSystemInfo } from '../types/models';
+import { MfaSetupModal } from '../components/MfaSetupModal';
+import { RegenerateBackupCodesModal } from '../components/RegenerateBackupCodesModal';
 import {
   BannerMessage,
   ConfirmModal,
@@ -16,6 +22,7 @@ import {
   FormField,
   PrimaryButton,
   ScreenHeader,
+  StatusBadge,
 } from '../components/UI';
 
 export interface SettingsLaunchRequest {
@@ -50,6 +57,7 @@ export const SettingsProfileScreen: React.FC<{
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [passwordMfaCode, setPasswordMfaCode] = useState('');
 
   // Business settings fields (Owner only)
   const [businessName, setBusinessName] = useState('MyBatchoy');
@@ -59,12 +67,24 @@ export const SettingsProfileScreen: React.FC<{
   const [sessionTimeout, setSessionTimeout] = useState('60');
   const [defaultMinStock, setDefaultMinStock] = useState('0');
   const [defaultReorder, setDefaultReorder] = useState('0');
-  const [systemInfo, setSystemInfo] = useState<any>(null);
+  const [systemInfo, setSystemInfo] = useState<SettingsSystemInfo | null>(null);
+  const [activeSessions, setActiveSessions] = useState<ActiveSessionRecord[]>([]);
   const [backupData, setBackupData] = useState<any>(null);
 
   const [newCategoryName, setNewCategoryName] = useState('');
   const [newUnitName, setNewUnitName] = useState('');
   const [newUnitShort, setNewUnitShort] = useState('');
+
+  // MFA self-service & session recovery modals
+  const [mfaSetupVisible, setMfaSetupVisible] = useState(false);
+  const [regenModalVisible, setRegenModalVisible] = useState(false);
+  const [disableMfaOpen, setDisableMfaOpen] = useState(false);
+  const [disableMfaPassword, setDisableMfaPassword] = useState('');
+  const [disableMfaCode, setDisableMfaCode] = useState('');
+
+  const [revokeTarget, setRevokeTarget] = useState<ActiveSessionRecord | null>(null);
+  const [revokePassword, setRevokePassword] = useState('');
+  const [revokeMfaCode, setRevokeMfaCode] = useState('');
 
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -76,8 +96,8 @@ export const SettingsProfileScreen: React.FC<{
     if (!isOwner) return;
     try {
       const [settingsRes, backupRes] = await Promise.all([
-        apiRequest('/settings'),
-        apiRequest('/backup'),
+        apiRequest('/settings', { skipCache: true }),
+        apiRequest('/backup', { skipCache: true }),
       ]);
       const s = settingsRes.settings;
       if (s) {
@@ -89,7 +109,8 @@ export const SettingsProfileScreen: React.FC<{
         setDefaultMinStock(String(s.default_minimum_stock_level ?? 0));
         setDefaultReorder(String(s.default_reorder_level ?? 0));
       }
-      setSystemInfo(settingsRes.system_info);
+      setSystemInfo(settingsRes.system_info || null);
+      setActiveSessions(Array.isArray(settingsRes.active_sessions) ? settingsRes.active_sessions : []);
       setBackupData(backupRes);
     } catch {
       // Ignore if not owner
@@ -127,21 +148,31 @@ export const SettingsProfileScreen: React.FC<{
       setError('Enter your current password and new password.');
       return;
     }
+    if (user?.mfa_enabled && !passwordMfaCode.trim()) {
+      setError('Enter your 6-digit Authenticator code or a backup recovery code.');
+      return;
+    }
     setLoading(true);
     setError(null);
     setSuccess(null);
     try {
+      const payload: Record<string, string> = {
+        current_password: currentPassword,
+        password: newPassword,
+        password_confirmation: confirmPassword,
+      };
+      if (user?.mfa_enabled) {
+        payload.mfa_code = passwordMfaCode.trim();
+      }
       const res = await apiRequest<{ message: string }>('/profile/password', {
         method: 'PUT',
-        body: {
-          current_password: currentPassword,
-          password: newPassword,
-          password_confirmation: confirmPassword,
-        },
+        body: payload,
       });
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
+      setPasswordMfaCode('');
+      await refreshProfile();
       setSuccess(res.message);
     } catch (err: any) {
       setError(err?.message || 'Failed to change password.');
@@ -213,11 +244,91 @@ export const SettingsProfileScreen: React.FC<{
     }
   };
 
+  const handleDisableMfa = async () => {
+    if (!disableMfaPassword || !disableMfaCode.trim()) {
+      setError('Enter your current password and 6-digit authenticator or backup code.');
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      const res = await apiRequest<{ message: string }>('/profile/mfa', {
+        method: 'DELETE',
+        body: {
+          current_password: disableMfaPassword,
+          mfa_code: disableMfaCode.trim(),
+        },
+        skipCache: true,
+      });
+      setDisableMfaOpen(false);
+      setDisableMfaPassword('');
+      setDisableMfaCode('');
+      await refreshProfile();
+      await loadOwnerSettings();
+      setSuccess(res.message);
+    } catch (err: any) {
+      setError(err?.message || 'Unable to disable MFA.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSendEmailMfaChallenge = async () => {
+    setLoading(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      const res = await apiRequest<{ message: string }>('/settings/security/mfa-challenge', {
+        method: 'POST',
+        skipCache: true,
+      });
+      setSuccess(res.message);
+    } catch (err: any) {
+      setError(err?.message || 'Unable to send email MFA code.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRevokeSession = async () => {
+    if (!revokeTarget) return;
+    if (!revokePassword || !revokeMfaCode.trim()) {
+      setError('Enter Owner password and 6-digit MFA or backup code.');
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      const res = await apiRequest<{ message: string }>(
+        `/settings/sessions/${revokeTarget.user_id}/revoke`,
+        {
+          method: 'POST',
+          body: {
+            current_password: revokePassword,
+            mfa_code: revokeMfaCode.trim(),
+          },
+          skipCache: true,
+        }
+      );
+      setRevokeTarget(null);
+      setRevokePassword('');
+      setRevokeMfaCode('');
+      await loadOwnerSettings();
+      setSuccess(res.message);
+    } catch (err: any) {
+      setError(err?.message || 'Unable to revoke active session.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const tabs = isOwner
     ? [
         { key: 'profile', label: 'My Profile & Password' },
         { key: 'business', label: 'Business Settings' },
-        { key: 'backup', label: 'System & Backup' },
+        { key: 'backup', label: 'Sessions & Backup' },
       ]
     : [{ key: 'profile', label: 'My Profile & Password' }];
 
@@ -241,12 +352,12 @@ export const SettingsProfileScreen: React.FC<{
     >
       <ScreenHeader
         section="Account"
-        title={tab === 'business' ? 'Settings' : tab === 'backup' ? 'System & Backup' : 'My Profile'}
+        title={tab === 'business' ? 'Settings' : tab === 'backup' ? 'Sessions & Backup' : 'My Profile'}
         subtitle={
           tab === 'business'
             ? 'Configure business profile, timeouts, stock defaults, categories, and units.'
             : tab === 'backup'
-            ? 'Review live system health and export database backup snapshots.'
+            ? 'Manage active business login sessions and review signed backup history.'
             : 'Update your personal information and security password.'
         }
       />
@@ -321,12 +432,98 @@ export const SettingsProfileScreen: React.FC<{
               secureTextEntry
               required
             />
+            {user?.mfa_enabled && (
+              <FormField
+                label="Authenticator or Backup Code"
+                value={passwordMfaCode}
+                onChangeText={setPasswordMfaCode}
+                placeholder="123456 or XXXX-XXXX"
+                required
+              />
+            )}
             <PrimaryButton
               title="Change Password"
               icon="lock-closed-outline"
               onPress={handleUpdatePassword}
               loading={loading}
             />
+          </View>
+
+          <View style={styles.card}>
+            <View style={styles.cardHeaderRow}>
+              <Text style={styles.cardTitle}>Multi-Factor Authentication (2FA)</Text>
+              <StatusBadge
+                status={
+                  user?.mfa_enabled
+                    ? 'Active'
+                    : user?.mfa_enrollment_required
+                    ? 'Inactive'
+                    : 'Not Enabled'
+                }
+              />
+            </View>
+            <Text style={[styles.cardSub, { marginBottom: 12 }]}>
+              Protect sign-ins with time-based authenticator codes and single-use backup recovery codes.
+            </Text>
+
+            {user?.mfa_enabled ? (
+              <>
+                <Text style={[styles.cardSub, { color: COLORS.text, marginBottom: 10 }]}>
+                  Remaining unused backup codes: {user.backup_codes_remaining ?? 0}
+                </Text>
+                <PrimaryButton
+                  title="Regenerate Backup Codes"
+                  variant="secondary"
+                  icon="refresh-outline"
+                  onPress={() => setRegenModalVisible(true)}
+                  style={{ marginBottom: 8 }}
+                />
+                {!user.mfa_required ? (
+                  <>
+                    <PrimaryButton
+                      title={disableMfaOpen ? 'Hide Disable MFA' : 'Disable MFA'}
+                      variant="outline"
+                      icon="shield-outline"
+                      onPress={() => setDisableMfaOpen((v) => !v)}
+                    />
+                    {disableMfaOpen && (
+                      <View style={{ marginTop: 12 }}>
+                        <FormField
+                          label="Current Password"
+                          value={disableMfaPassword}
+                          onChangeText={setDisableMfaPassword}
+                          secureTextEntry
+                          required
+                        />
+                        <FormField
+                          label="Authenticator or Backup Code"
+                          value={disableMfaCode}
+                          onChangeText={setDisableMfaCode}
+                          placeholder="123456 or XXXX-XXXX"
+                          required
+                        />
+                        <PrimaryButton
+                          title="Confirm Disable MFA"
+                          variant="danger"
+                          onPress={handleDisableMfa}
+                          loading={loading}
+                        />
+                      </View>
+                    )}
+                  </>
+                ) : (
+                  <Text style={{ color: COLORS.warning, fontSize: 12, marginTop: 4 }}>
+                    Multi-factor authentication is mandatory for this account and cannot be disabled.
+                  </Text>
+                )}
+              </>
+            ) : (
+              <PrimaryButton
+                title="Set Up Authenticator App MFA"
+                icon="qr-code-outline"
+                onPress={() => setMfaSetupVisible(true)}
+              />
+            )}
           </View>
 
           <PrimaryButton
@@ -426,33 +623,154 @@ export const SettingsProfileScreen: React.FC<{
       )}
 
       {isOwner && tab === 'backup' && (
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>System Diagnostics & Database Status</Text>
-          <Text style={styles.cardSub}>
-            Owner MFA Status: {systemInfo?.owner_mfa_status || 'Not enabled; no MFA flow is configured'}
-          </Text>
-          <Text style={styles.cardSub}>
-            Database Status: {backupData?.system_info?.database_status || 'Connected'} (
-            {backupData?.system_info?.database})
-          </Text>
-          <Text style={styles.cardSub}>
-            Total Tables: {backupData?.system_info?.tables_count ?? 0} • Total Rows:{' '}
-            {backupData?.system_info?.total_rows ?? 0}
-          </Text>
+        <>
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Active Login Sessions &amp; Device Recovery</Text>
+            <Text style={styles.cardSub}>
+              Owner MFA Status: {systemInfo?.owner_mfa_status || 'Loading...'}
+            </Text>
 
-          <Text style={[styles.cardTitle, { marginTop: 14, marginBottom: 6 }]}>
-            Database Tables
-          </Text>
-          {(backupData?.tables || []).map((t: any, i: number) => (
-            <View key={i} style={styles.tableRow}>
-              <Text style={styles.cardSub}>{t.name}</Text>
-              <Text style={{ color: COLORS.text, fontSize: 12, fontWeight: '700' }}>
-                {t.rows} rows
-              </Text>
-            </View>
-          ))}
-        </View>
+            {systemInfo && systemInfo.email_mfa_available === false ? (
+              <View style={styles.smtpNoticeBox}>
+                <Text style={styles.smtpNoticeText}>
+                  {systemInfo.email_mfa_reason ||
+                    'Email verification codes are unavailable because outbound email is not configured. Use Authenticator App MFA (works offline) or ask your System Administrator.'}
+                </Text>
+              </View>
+            ) : (
+              <PrimaryButton
+                title="Send 6-Digit MFA Code to Email"
+                variant="outline"
+                icon="mail-outline"
+                onPress={handleSendEmailMfaChallenge}
+                loading={loading}
+                style={{ marginTop: 10, marginBottom: 6 }}
+              />
+            )}
+
+            <Text style={[styles.cardTitle, { marginTop: 12, marginBottom: 6 }]}>
+              Active Sessions ({activeSessions.length})
+            </Text>
+            {activeSessions.length === 0 ? (
+              <Text style={styles.cardSub}>No active sessions recorded.</Text>
+            ) : (
+              activeSessions.map((sessionItem) => (
+                <View key={sessionItem.user_id} style={styles.sessionRow}>
+                  <View style={{ flex: 1, marginRight: 10 }}>
+                    <Text style={{ color: COLORS.text, fontSize: 13, fontWeight: '700' }}>
+                      {sessionItem.username} ({sessionItem.name})
+                    </Text>
+                    <Text style={styles.cardSub}>{sessionItem.device_info}</Text>
+                    <Text style={styles.cardSub}>Status: {sessionItem.status}</Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setRevokePassword('');
+                      setRevokeMfaCode('');
+                      setRevokeTarget(sessionItem);
+                    }}
+                    style={styles.revokeBtn}
+                  >
+                    <Text style={{ color: COLORS.danger, fontSize: 12, fontWeight: '700' }}>
+                      Revoke
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              ))
+            )}
+          </View>
+
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Business Backup &amp; Recovery History</Text>
+            <Text style={[styles.cardSub, { marginBottom: 10 }]}>
+              Export HMAC-signed business backups or restore verified snapshots from the Owner web dashboard. Technical server diagnostics are restricted to System Admin.
+            </Text>
+            {(backupData?.backup_history || []).length === 0 ? (
+              <Text style={styles.cardSub}>No business backup events recorded yet.</Text>
+            ) : (
+              (backupData?.backup_history || []).map((entry: any) => (
+                <View key={entry.id} style={styles.tableRow}>
+                  <View style={{ flex: 1, marginRight: 8 }}>
+                    <Text style={{ color: COLORS.text, fontSize: 12, fontWeight: '700' }}>
+                      {entry.action === 'database_backup_restored'
+                        ? 'Backup Restored'
+                        : 'Signed Export Generated'}
+                    </Text>
+                    <Text style={styles.cardSub}>{entry.user_name}</Text>
+                  </View>
+                  <Text style={styles.cardSub}>
+                    {entry.created_at ? new Date(entry.created_at).toLocaleDateString() : ''}
+                  </Text>
+                </View>
+              ))
+            )}
+          </View>
+        </>
       )}
+
+      <MfaSetupModal
+        visible={mfaSetupVisible}
+        mandatory={Boolean(user?.mfa_required && !user?.mfa_enabled)}
+        accountLabel={user?.username}
+        onClose={() => setMfaSetupVisible(false)}
+        onCompleted={async (res) => {
+          setMfaSetupVisible(false);
+          await refreshProfile();
+          await loadOwnerSettings();
+          setSuccess(res.message);
+        }}
+      />
+
+      <RegenerateBackupCodesModal
+        visible={regenModalVisible}
+        accountLabel={user?.username}
+        onClose={() => setRegenModalVisible(false)}
+        onCompleted={async () => {
+          await refreshProfile();
+          setSuccess('Backup recovery codes regenerated. Old unused codes are no longer valid.');
+        }}
+      />
+
+      <Modal
+        visible={Boolean(revokeTarget)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setRevokeTarget(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.cardHeaderRow}>
+              <Text style={styles.cardTitle}>Revoke Active Session</Text>
+              <TouchableOpacity onPress={() => setRevokeTarget(null)}>
+                <Ionicons name="close" size={20} color={COLORS.textSecondary} />
+              </TouchableOpacity>
+            </View>
+            <Text style={[styles.cardSub, { marginBottom: 12 }]}>
+              Sign out @{revokeTarget?.username} from {revokeTarget?.device_info}?
+            </Text>
+            <FormField
+              label="Owner/Admin Password"
+              value={revokePassword}
+              onChangeText={setRevokePassword}
+              secureTextEntry
+              required
+            />
+            <FormField
+              label="MFA or Backup Code"
+              value={revokeMfaCode}
+              onChangeText={setRevokeMfaCode}
+              placeholder="123456 or XXXX-XXXX"
+              required
+            />
+            <PrimaryButton
+              title="Verify & Revoke Session"
+              variant="danger"
+              onPress={handleRevokeSession}
+              loading={loading}
+            />
+          </View>
+        </View>
+      </Modal>
 
       <ConfirmModal
         visible={logoutModal}
@@ -479,7 +797,50 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   cardTitle: { color: COLORS.text, fontSize: 15, fontWeight: '700', marginBottom: 4 },
+  cardHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 4,
+  },
   cardSub: { color: COLORS.textSecondary, fontSize: 12, marginTop: 2 },
+  smtpNoticeBox: {
+    backgroundColor: 'rgba(255, 193, 7, 0.14)',
+    borderWidth: 1,
+    borderColor: COLORS.warning,
+    borderRadius: 10,
+    padding: 10,
+    marginTop: 8,
+  },
+  smtpNoticeText: { color: COLORS.warning, fontSize: 12, lineHeight: 17 },
+  sessionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+  },
+  revokeBtn: {
+    borderWidth: 1,
+    borderColor: COLORS.danger,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: COLORS.overlay,
+    justifyContent: 'center',
+    padding: 16,
+  },
+  modalCard: {
+    backgroundColor: COLORS.card,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 16,
+  },
   tableRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',

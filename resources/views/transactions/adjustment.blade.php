@@ -3,36 +3,25 @@
 @section('title', 'Correct Stock Quantity')
 
 @section('content')
-@php
-    $routePrefix = auth()->user()?->role?->name === 'owner' ? 'owner' : 'staff';
-@endphp
-
 <x-page-header
     section="Operations"
     breadcrumb="Stock History"
     title="Correct Stock Quantity"
     subtitle="Use this feature only to fix a wrong inventory count after physically checking what is left on the shelf.">
     <x-slot:actions>
-        <a href="{{ route($routePrefix . '.transactions.index') }}" class="btn btn-outline-light">&larr; Back to Stock History</a>
+        <a href="{{ route('owner.transactions.index') }}" class="btn btn-outline-light">&larr; Back to Stock History</a>
     </x-slot:actions>
 </x-page-header>
 
 <div class="eb-tabs" role="navigation" aria-label="Stock actions">
-    <a href="{{ route($routePrefix . '.transactions.index') }}" class="eb-tab-link">Stock History</a>
-    <a href="{{ route($routePrefix . '.transactions.stockIn') }}" class="eb-tab-link">+ Add Stock</a>
-    <a href="{{ route($routePrefix . '.transactions.stockOut') }}" class="eb-tab-link">- Remove Stock</a>
-    <a href="{{ route($routePrefix . '.transactions.adjustment') }}" class="eb-tab-link active">Correct Stock Quantity</a>
-    <a href="{{ route($routePrefix . '.transactions.spoilage') }}" class="eb-tab-link">Record Spoilage</a>
+    <a href="{{ route('owner.transactions.index') }}" class="eb-tab-link">Stock History</a>
+    <a href="{{ route('owner.transactions.stockIn') }}" class="eb-tab-link">+ Add Stock</a>
+    <a href="{{ route('owner.transactions.stockOut') }}" class="eb-tab-link">- Remove Stock</a>
+    <a href="{{ route('owner.transactions.adjustment') }}" class="eb-tab-link active">Correct Stock Quantity</a>
+    <a href="{{ route('owner.transactions.spoilage') }}" class="eb-tab-link">Record Spoilage</a>
 </div>
 
 <x-alert-banner />
-
-@if ($routePrefix === 'staff')
-    <div class="alert alert-warning d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4" style="background: rgba(255, 193, 7, 0.1); border-color: rgba(255, 193, 7, 0.35); color: #FFE082;">
-        <span>Submitting a formal stock count variance for Owner sign-off?</span>
-        <a href="{{ route('staff.adjustments.index') }}" class="btn btn-sm btn-warning text-dark fw-semibold">Open Count &amp; Adjust Requests &rarr;</a>
-    </div>
-@endif
 
 <div class="row">
     <div class="col-xl-9">
@@ -46,7 +35,7 @@
             <div class="eb-panel-body">
 
         <form method="POST"
-              action="{{ route($routePrefix . '.transactions.adjustmentStore') }}"
+              action="{{ route('owner.transactions.adjustmentStore') }}"
               data-safe-submit
               data-confirm-title="Confirm Stock Quantity Correction"
               data-confirm-button="Yes, Save Correction"
@@ -104,7 +93,7 @@
 
             <div class="mt-4 d-flex flex-wrap gap-2">
                 <button type="submit" class="btn btn-primary btn-lg" data-loading-label="Saving Correction...">Save Corrected Quantity</button>
-                <a href="{{ route($routePrefix . '.transactions.index') }}" class="btn btn-outline-light btn-lg">Cancel</a>
+                <a href="{{ route('owner.transactions.index') }}" class="btn btn-outline-light btn-lg">Cancel</a>
             </div>
         </form>
             </div>

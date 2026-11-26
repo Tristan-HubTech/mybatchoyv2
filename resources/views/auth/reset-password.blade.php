@@ -15,7 +15,7 @@
 
                 <div class="eb-auth-body">
                     <div class="eb-alert eb-alert-info small py-2 mb-3">
-                        Verification codes expire after 15 minutes. After resetting your password, previous active sessions will be signed out.
+                        Verification codes expire after 10 minutes. After resetting your password, previous active sessions will be signed out.
                     </div>
 
                     <x-alert-banner />

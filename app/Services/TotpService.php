@@ -8,7 +8,7 @@ class TotpService
 {
     private const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
-    public function generateSecret(int $length = 16): string
+    public function generateSecret(int $length = 32): string
     {
         $secret = '';
         $alphabetLength = strlen(self::BASE32_ALPHABET);
@@ -22,26 +22,43 @@ class TotpService
 
     public function verifyCode(string $secret, string $code, int $window = 1): bool
     {
+        return $this->verifyCodeWithStep($secret, $code, $window) !== null;
+    }
+
+    /**
+     * Verify a 6-digit TOTP code and return the matched 30-second time step (or null on failure).
+     */
+    public function verifyCodeWithStep(
+        string $secret,
+        string $code,
+        int $window = 1,
+        ?int $minStepExclusive = null
+    ): ?int {
         $normalizedCode = preg_replace('/\s+/', '', $code) ?? '';
         if (!preg_match('/^\d{6}$/', $normalizedCode)) {
-            return false;
+            return null;
         }
 
         $binaryKey = $this->base32Decode($secret);
         if ($binaryKey === '') {
-            return false;
+            return null;
         }
 
-        $timeSlice = (int) floor(time() / 30);
+        $timeSlice = (int) floor(now()->timestamp / 30);
 
         for ($offset = -$window; $offset <= $window; $offset++) {
-            $candidate = $this->hotp($binaryKey, $timeSlice + $offset);
+            $candidateStep = $timeSlice + $offset;
+            if ($minStepExclusive !== null && $candidateStep <= $minStepExclusive) {
+                continue;
+            }
+
+            $candidate = $this->hotp($binaryKey, $candidateStep);
             if (hash_equals($candidate, $normalizedCode)) {
-                return true;
+                return $candidateStep;
             }
         }
 
-        return false;
+        return null;
     }
 
     public function provisioningUri(User $user, string $secret, string $issuer = 'MyBatchoy'): string

@@ -10,6 +10,7 @@ use App\Models\Unit;
 use App\Models\User;
 use App\Models\UserActiveSession;
 use App\Services\ActiveSessionManager;
+use App\Services\MailTransportGuard;
 use App\Services\OwnerMfaService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -75,14 +76,13 @@ class SettingsApiController extends Controller
             ]),
             'active_sessions' => $activeSessions,
             'system_info' => [
-                'application_version' => app()->version(),
-                'environment' => config('app.env'),
-                'database_driver' => DB::connection()->getDriverName(),
                 'database_status' => DB::select('SELECT 1') ? 'Connected' : 'Unavailable',
                 'single_active_session_status' => 'Enabled',
-                'owner_mfa_status' => $request->user()?->mfa_enabled
-                    ? 'Enabled (Authenticator App + Email Verification)'
-                    : 'Email Verification Active (Authenticator Optional)',
+                'email_mfa_available' => MailTransportGuard::isSafeForOtp(),
+                'email_mfa_reason' => MailTransportGuard::businessUnavailableReason(),
+                'owner_mfa_status' => $request->user()?->hasMfaEnabled()
+                    ? 'Enabled (Authenticator MFA + Backup Codes)'
+                    : 'Not Enabled (Authenticator MFA Recommended)',
             ],
         ]);
     }
@@ -102,14 +102,15 @@ class SettingsApiController extends Controller
 
         $validated = $request->validate([
             'current_password' => 'required|string',
-            'mfa_code' => 'required|digits:6',
+            'mfa_code' => 'required|string|max:32',
         ]);
 
         $mfa->verifyPasswordAndMfa(
             $request->user(),
             (string) $validated['current_password'],
             (string) $validated['mfa_code'],
-            'security_verification'
+            'security_verification',
+            $request
         );
 
         $sessions->revokeByOwner($user, $request->user(), $request);
@@ -273,63 +274,25 @@ class SettingsApiController extends Controller
 
     public function backupInfo(): JsonResponse
     {
-        $driver = DB::connection()->getDriverName();
-        $dbName = DB::connection()->getDatabaseName();
-
-        if ($driver === 'sqlite') {
-            $rawTables = DB::select("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
-            $tables = array_map(function ($t) {
-                $count = DB::table($t->name)->count();
-                return [
-                    'name' => $t->name,
-                    'rows' => $count,
-                    'size' => $count * 128,
-                ];
-            }, $rawTables);
-        } else {
-            $raw = DB::select("
-                SELECT table_name as `name`, table_rows as `rows`, (data_length + index_length) as `size`
-                FROM information_schema.tables
-                WHERE table_schema = ?
-                ORDER BY table_name ASC
-            ", [$dbName]);
-            $tables = array_map(fn ($t) => [
-                'name' => $t->name,
-                'rows' => (int) $t->rows,
-                'size' => (int) $t->size,
-            ], $raw);
-        }
-
-        $totalRows = array_sum(array_column($tables, 'rows'));
-        $totalBytes = array_sum(array_column($tables, 'size'));
-
         $backupHistory = AuditLog::with('user')
-            ->where('action', 'database_backup_downloaded')
+            ->whereIn('action', ['database_backup_downloaded', 'database_backup_restored'])
             ->whereHas('user.role', fn ($q) => $q->where('name', '!=', 'system_admin'))
             ->latest()
             ->limit(10)
             ->get()
             ->map(fn (AuditLog $log) => [
                 'id' => $log->id,
+                'action' => $log->action,
                 'user_name' => $log->user?->name ?? 'Owner',
                 'details' => $log->details,
-                'ip_address' => $log->ip_address,
                 'created_at' => $log->created_at?->toIso8601String(),
             ]);
 
         return response()->json([
-            'system_info' => [
-                'php_version' => PHP_VERSION,
-                'laravel_version' => app()->version(),
-                'database' => strtoupper($driver),
-                'tables_count' => count($tables),
-                'total_rows' => $totalRows,
-                'total_size_kb' => round($totalBytes / 1024, 2),
-                'environment' => config('app.env'),
-                'server_time' => now()->toDateTimeString(),
-                'database_status' => DB::select('SELECT 1') ? 'Connected' : 'Unavailable',
+            'backup_status' => [
+                'signed_exports_enabled' => true,
+                'owner_restore_enabled' => true,
             ],
-            'tables' => array_values($tables),
             'backup_history' => $backupHistory,
         ]);
     }

@@ -121,6 +121,7 @@ const GUIDE_STEPS: {
   icon: keyof typeof Ionicons.glyphMap;
   accent: string;
   ownerOnly?: boolean;
+  staffOnly?: boolean;
 }[] = [
   {
     title: '1. Check What We Have (View Stock)',
@@ -148,11 +149,21 @@ const GUIDE_STEPS: {
   },
   {
     title: '4. Fix Wrong Numbers (Correct Stock Quantity)',
-    where: 'Add / Out tab -> Correct Stock',
+    where: 'Add / Out tab -> Correct Stock (Owner only)',
     description:
       'After counting items on the shelf, enter the exact real amount on hand and explain why. The app shows the before/after change and confirms first.',
     icon: 'create-outline',
     accent: COLORS.warning,
+    ownerOnly: true,
+  },
+  {
+    title: '4. Submit Shelf Count Requests',
+    where: 'Transactions tab -> Request Count',
+    description:
+      'When your physical shelf count differs from the system quantity, submit a count or adjustment request for Owner approval and track its status under My Requests.',
+    icon: 'create-outline',
+    accent: COLORS.warning,
+    staffOnly: true,
   },
   {
     title: '5. Record Spoiled or Damaged Items (Spoilage)',
@@ -180,7 +191,9 @@ export const FirstTimeGuideModal: React.FC<{
   onClose: () => void;
   onDismissForever: () => void;
 }> = React.memo(({ visible, isOwner, showDismissForever, onClose, onDismissForever }) => {
-  const steps = GUIDE_STEPS.filter((step) => isOwner || !step.ownerOnly);
+  const steps = GUIDE_STEPS.filter(
+    (step) => (!step.ownerOnly || isOwner) && (!step.staffOnly || !isOwner)
+  );
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>

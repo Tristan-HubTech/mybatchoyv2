@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\AuditLog;
 use App\Models\InventoryItem;
 use App\Models\InventoryTransaction;
+use App\Services\StockNotificationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -101,6 +102,8 @@ class TransactionController extends Controller
             ]);
         });
 
+        StockNotificationService::clearStockCache();
+
         $updatedItem = InventoryItem::with('unit')->find($validated['inventory_item_id']);
         $formattedQty = $this->formatQty((float) ($updatedItem?->current_quantity ?? 0));
         $unit = $updatedItem?->unit?->short_name ?: 'units';
@@ -169,6 +172,8 @@ class TransactionController extends Controller
             ]);
         });
 
+        StockNotificationService::clearStockCache();
+
         $updatedItem = InventoryItem::with('unit')->find($validated['inventory_item_id']);
         $formattedQty = $this->formatQty((float) ($updatedItem?->current_quantity ?? 0));
         $unit = $updatedItem?->unit?->short_name ?: 'units';
@@ -230,6 +235,8 @@ class TransactionController extends Controller
                 'user_agent' => $request->userAgent(),
             ]);
         });
+
+        StockNotificationService::clearStockCache();
 
         $updatedItem = InventoryItem::with('unit')->find($validated['inventory_item_id']);
         $formattedQty = $this->formatQty((float) ($updatedItem?->current_quantity ?? 0));
@@ -299,6 +306,9 @@ class TransactionController extends Controller
                 'user_agent' => $request->userAgent(),
             ]);
         });
+
+        StockNotificationService::clearStockCache();
+        StockNotificationService::clearSpoilageCache($request->user()?->id);
 
         $updatedItem = InventoryItem::with('unit')->find($validated['inventory_item_id']);
         $formattedQty = $this->formatQty((float) ($updatedItem?->current_quantity ?? 0));

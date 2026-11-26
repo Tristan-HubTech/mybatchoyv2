@@ -92,11 +92,16 @@
     @if ($isEdit)
         <div class="col-xl-5">
             <div class="eb-panel-card">
-                <div class="eb-panel-header">
+                    <div class="eb-panel-header">
                     <div class="eb-panel-title">
                         <span>Reset Staff Password</span>
                     </div>
-                    <x-status-badge variant="warning" label="Min 12 chars" />
+                    <div class="d-flex align-items-center gap-2">
+                        @if (auth()->user()?->hasMfaEnabled())
+                            <x-status-badge variant="success" label="MFA Protected" />
+                        @endif
+                        <x-status-badge variant="warning" label="Min 12 chars" />
+                    </div>
                 </div>
                 <div class="eb-panel-body">
                     <p class="small mb-3" style="color: #BDBDBD;">
@@ -109,10 +114,28 @@
                             <label class="form-label" for="reset-password">New Password <span class="text-danger">*</span></label>
                             <input id="reset-password" name="password" type="password" class="form-control" required minlength="12" autocomplete="new-password">
                         </div>
-                        <div class="mb-4">
+                        <div class="mb-3">
                             <label class="form-label" for="reset-password-confirmation">Confirm New Password <span class="text-danger">*</span></label>
                             <input id="reset-password-confirmation" name="password_confirmation" type="password" class="form-control" required minlength="12" autocomplete="new-password">
                         </div>
+                        @if (auth()->user()?->hasMfaEnabled())
+                            <div class="mb-4">
+                                <label class="form-label" for="staff-reset-mfa-code">Owner Authenticator or Backup Code <span class="text-danger">*</span></label>
+                                <input
+                                    id="staff-reset-mfa-code"
+                                    name="mfa_code"
+                                    type="text"
+                                    maxlength="32"
+                                    class="form-control @error('mfa_code') is-invalid @enderror"
+                                    placeholder="123456 or XXXX-XXXX"
+                                    autocomplete="one-time-code"
+                                    required
+                                >
+                                @error('mfa_code')
+                                    <div class="invalid-feedback">{{ $message }}</div>
+                                @enderror
+                            </div>
+                        @endif
                         <button class="btn btn-warning w-100" type="submit" data-loading-label="Resetting Password...">Update Password</button>
                     </form>
                 </div>

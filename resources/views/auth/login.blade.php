@@ -813,6 +813,13 @@
                 }
 
                 if (response.ok) {
+                    try {
+                        const payload = await response.json();
+                        if (payload && payload.redirect_url) {
+                            window.location.assign(payload.redirect_url);
+                            return;
+                        }
+                    } catch (parseError) {}
                     window.location.reload();
                     return;
                 }

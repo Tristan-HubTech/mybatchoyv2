@@ -40,6 +40,12 @@ class Handler extends ExceptionHandler
         'password_confirmation',
         'code',
         'mfa_code',
+        'recovery_code',
+        'backup_code',
+        'totp_code',
+        'setup_key',
+        'mfa_secret',
+        'mfa_token',
     ];
 
     /**
@@ -73,7 +79,19 @@ class Handler extends ExceptionHandler
 
             if (!$request->isMethod('GET') && !$request->isMethod('HEAD')) {
                 return back()
-                    ->withInput($request->except(['password', 'password_confirmation', 'current_password']))
+                    ->withInput($request->except([
+                        'password',
+                        'password_confirmation',
+                        'current_password',
+                        'code',
+                        'mfa_code',
+                        'recovery_code',
+                        'backup_code',
+                        'totp_code',
+                        'setup_key',
+                        'mfa_secret',
+                        'mfa_token',
+                    ]))
                     ->withErrors(['general' => $friendlyMessage])
                     ->with('error', $friendlyMessage);
             }

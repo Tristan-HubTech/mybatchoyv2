@@ -63,7 +63,26 @@ export const MobileDrawerMenu: React.FC<{
             { key: 'transactions:history', label: 'Stock Transactions', icon: 'swap-horizontal-outline', iconColor: COLORS.success, tab: 'transactions', subTab: 'history' },
             { key: 'transactions:stock_in', label: '+ Add Stock', icon: 'add-circle-outline', iconColor: COLORS.success, tab: 'transactions', subTab: 'stock_in' },
             { key: 'transactions:stock_out', label: '- Remove Stock', icon: 'remove-circle-outline', iconColor: COLORS.primary, tab: 'transactions', subTab: 'stock_out' },
-            { key: 'transactions:adjustment', label: 'Correct Stock', icon: 'create-outline', iconColor: COLORS.secondary, tab: 'transactions', subTab: 'adjustment' },
+            {
+              key: 'transactions:adjustment',
+              label: isOwner ? 'Correct Stock' : 'Request Stock Count',
+              icon: 'create-outline',
+              iconColor: COLORS.secondary,
+              tab: 'transactions',
+              subTab: 'adjustment',
+            },
+            ...(!isOwner
+              ? [
+                  {
+                    key: 'transactions:requests',
+                    label: 'My Count Requests',
+                    icon: 'clipboard-outline' as const,
+                    iconColor: COLORS.warning,
+                    tab: 'transactions',
+                    subTab: 'requests',
+                  },
+                ]
+              : []),
             { key: 'transactions:spoilage', label: 'Record Spoilage', icon: 'warning-outline', iconColor: COLORS.danger, tab: 'transactions', subTab: 'spoilage' },
           ],
         }
@@ -78,6 +97,7 @@ export const MobileDrawerMenu: React.FC<{
             { key: 'purchases:suppliers', label: 'Suppliers', icon: 'people-outline', tab: 'purchases', subTab: 'suppliers' },
             { key: 'purchases:purchases', label: 'Purchases', icon: 'cart-outline', tab: 'purchases', subTab: 'purchases' },
             { key: 'purchases:new_purchase', label: '+ New Supply Order', icon: 'add-outline', iconColor: COLORS.secondary, tab: 'purchases', subTab: 'new_purchase' },
+            { key: 'purchases:accounts', label: 'Supplier Accounts', icon: 'key-outline', iconColor: COLORS.warning, tab: 'purchases', subTab: 'accounts' },
           ],
         },
         {
@@ -89,6 +109,8 @@ export const MobileDrawerMenu: React.FC<{
         {
           title: 'ADMINISTRATION',
           items: [
+            { key: 'staff:adjustments', label: 'Adjustment Approvals', icon: 'checkmark-done-outline', iconColor: COLORS.warning, tab: 'staff', subTab: 'adjustments' },
+            { key: 'staff:access', label: 'Admin Access Requests', icon: 'shield-half-outline', iconColor: COLORS.danger, tab: 'staff', subTab: 'access' },
             { key: 'staff:staff', label: 'Staff Management', icon: 'person-add-outline', tab: 'staff', subTab: 'staff' },
             { key: 'staff:audit', label: 'Audit Logs', icon: 'document-text-outline', tab: 'staff', subTab: 'audit' },
           ],

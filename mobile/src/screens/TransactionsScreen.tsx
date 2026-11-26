@@ -11,7 +11,12 @@ import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest, generateIdempotencyKey } from '../services/api';
 import { COLORS } from '../theme/colors';
-import { InventoryItemModel, StockTransactionModel, TransactionType } from '../types/models';
+import {
+  InventoryItemModel,
+  StockAdjustmentRequestModel,
+  StockTransactionModel,
+  TransactionType,
+} from '../types/models';
 import {
   BannerMessage,
   ConfirmModal,
@@ -22,9 +27,16 @@ import {
   ScreenHeader,
   SearchBar,
   SkeletonList,
+  StatusBadge,
 } from '../components/UI';
 
-export type ScreenMode = 'history' | 'stock_in' | 'stock_out' | 'adjustment' | 'spoilage';
+export type ScreenMode =
+  | 'history'
+  | 'stock_in'
+  | 'stock_out'
+  | 'adjustment'
+  | 'spoilage'
+  | 'requests';
 
 export interface TransactionLaunchRequest {
   mode: ScreenMode;
@@ -33,13 +45,22 @@ export interface TransactionLaunchRequest {
   nonce: number;
 }
 
-const MODE_TABS: { key: ScreenMode; label: string }[] = [
-  { key: 'history', label: 'Stock History' },
-  { key: 'stock_in', label: '+ Add Stock' },
-  { key: 'stock_out', label: '- Remove Stock' },
-  { key: 'adjustment', label: 'Correct Stock' },
-  { key: 'spoilage', label: 'Spoilage' },
-];
+const getModeTabs = (isOwner: boolean): { key: ScreenMode; label: string }[] => {
+  const tabs: { key: ScreenMode; label: string }[] = [
+    { key: 'history', label: 'Stock History' },
+    { key: 'stock_in', label: '+ Add Stock' },
+    { key: 'stock_out', label: '- Remove Stock' },
+    {
+      key: 'adjustment',
+      label: isOwner ? 'Correct Stock' : 'Request Count',
+    },
+  ];
+  if (!isOwner) {
+    tabs.push({ key: 'requests', label: 'My Requests' });
+  }
+  tabs.push({ key: 'spoilage', label: 'Spoilage' });
+  return tabs;
+};
 
 const TYPE_FILTERS = [
   { key: 'all', label: 'All Activity' },
@@ -49,7 +70,7 @@ const TYPE_FILTERS = [
   { key: 'spoilage', label: 'Spoilage' },
 ];
 
-const REASON_PRESETS: Record<Exclude<ScreenMode, 'history'>, string[]> = {
+const REASON_PRESETS: Record<Exclude<ScreenMode, 'history' | 'requests'>, string[]> = {
   stock_in: ['Morning delivery', 'Market purchase', 'Supplier restock'],
   stock_out: ['Kitchen cooking prep', 'Used for batchoy broth', 'Transferred to serving'],
   adjustment: ['Daily physical count', 'Scale / count recheck', 'Fix earlier count'],
@@ -76,8 +97,10 @@ export const TransactionsScreen: React.FC<{
 }> = ({ launchRequest }) => {
   const { user } = useAuth();
   const isOwner = user?.role === 'owner';
+  const modeTabs = getModeTabs(isOwner);
   const [mode, setMode] = useState<ScreenMode>('history');
   const [transactions, setTransactions] = useState<StockTransactionModel[]>([]);
+  const [adjustmentRequests, setAdjustmentRequests] = useState<StockAdjustmentRequestModel[]>([]);
   const [items, setItems] = useState<InventoryItemModel[]>([]);
 
   const [typeFilter, setTypeFilter] = useState('all');
@@ -85,6 +108,7 @@ export const TransactionsScreen: React.FC<{
   const [itemFilter, setItemFilter] = useState('');
 
   const [selectedItemId, setSelectedItemId] = useState<number>(0);
+  const [requestType, setRequestType] = useState<'adjustment' | 'stock_count'>('adjustment');
   const [quantity, setQuantity] = useState('');
   const [reason, setReason] = useState('');
   const [idempotencyKey, setIdempotencyKey] = useState(generateIdempotencyKey());
@@ -119,19 +143,27 @@ export const TransactionsScreen: React.FC<{
       setError(null);
 
       try {
-        const res = await apiRequest<{
-          transactions: StockTransactionModel[];
-          items: InventoryItemModel[];
-        }>('/transactions', {
-          params: {
-            type: typeFilter !== 'all' ? typeFilter : undefined,
-            search: search.trim() || undefined,
-          },
-        });
-        setTransactions(res.transactions);
-        setItems(res.items);
-        if (!selectedItemId && res.items.length > 0) {
-          setSelectedItemId(res.items[0].id);
+        const [txRes, adjRes] = await Promise.all([
+          apiRequest<{
+            transactions: StockTransactionModel[];
+            items: InventoryItemModel[];
+          }>('/transactions', {
+            params: {
+              type: typeFilter !== 'all' ? typeFilter : undefined,
+              search: search.trim() || undefined,
+            },
+          }),
+          !isOwner
+            ? apiRequest<{ adjustment_requests: StockAdjustmentRequestModel[] }>(
+                '/adjustment-requests'
+              )
+            : Promise.resolve({ adjustment_requests: [] }),
+        ]);
+        setTransactions(txRes.transactions);
+        setItems(txRes.items);
+        setAdjustmentRequests(adjRes.adjustment_requests || []);
+        if (!selectedItemId && txRes.items.length > 0) {
+          setSelectedItemId(txRes.items[0].id);
         }
       } catch (err: any) {
         setError(err?.message || 'Failed to load transactions.');
@@ -140,7 +172,7 @@ export const TransactionsScreen: React.FC<{
         setRefreshing(false);
       }
     },
-    [typeFilter, search, selectedItemId]
+    [typeFilter, search, selectedItemId, isOwner]
   );
 
   useEffect(() => {
@@ -230,7 +262,7 @@ export const TransactionsScreen: React.FC<{
     setError(null);
 
     const numVal = Number(quantity);
-    const endpointMap: Record<Exclude<ScreenMode, 'history'>, string> = {
+    const endpointMap: Record<Exclude<ScreenMode, 'history' | 'requests'>, string> = {
       stock_in: '/transactions/stock-in',
       stock_out: '/transactions/stock-out',
       adjustment: isOwner ? '/transactions/adjustment' : '/adjustment-requests',
@@ -248,7 +280,7 @@ export const TransactionsScreen: React.FC<{
           : {
               inventory_item_id: selectedItem.id,
               counted_quantity: numVal,
-              request_type: 'adjustment',
+              request_type: requestType,
               reason: reason.trim(),
             }
         : {
@@ -259,7 +291,7 @@ export const TransactionsScreen: React.FC<{
 
     try {
       const res = await apiRequest<{ message: string }>(
-        endpointMap[mode as Exclude<ScreenMode, 'history'>],
+        endpointMap[mode as Exclude<ScreenMode, 'history' | 'requests'>],
         {
           method: 'POST',
           body,
@@ -270,7 +302,7 @@ export const TransactionsScreen: React.FC<{
       setQuantity('');
       setReason('');
       setIdempotencyKey(generateIdempotencyKey());
-      setMode('history');
+      setMode(mode === 'adjustment' && !isOwner ? 'requests' : 'history');
       await loadData(true);
     } catch (err: any) {
       setError(err?.message || 'Failed to record stock transaction.');
@@ -305,7 +337,7 @@ export const TransactionsScreen: React.FC<{
       />
 
       <FilterChips
-        options={MODE_TABS}
+        options={modeTabs}
         selected={mode}
         onSelect={(k) => switchMode(k as ScreenMode)}
       />
@@ -313,7 +345,7 @@ export const TransactionsScreen: React.FC<{
       <BannerMessage type="error" message={error} onDismiss={() => setError(null)} />
       <BannerMessage type="success" message={success} onDismiss={() => setSuccess(null)} />
 
-      {mode !== 'history' ? (
+      {mode !== 'history' && mode !== 'requests' ? (
         <View style={styles.formCard}>
           <Text style={styles.formTitle}>
             {mode === 'stock_in'
@@ -321,7 +353,9 @@ export const TransactionsScreen: React.FC<{
               : mode === 'stock_out'
               ? 'Remove Stock (Kitchen Usage)'
               : mode === 'adjustment'
-              ? 'Correct Stock Quantity (Physical Count)'
+              ? isOwner
+                ? 'Correct Stock Quantity (Physical Count)'
+                : 'Request Stock Count / Adjustment'
               : 'Record Spoilage (Expired or Damaged)'}
           </Text>
           <Text style={styles.formSubtitle}>
@@ -377,6 +411,20 @@ export const TransactionsScreen: React.FC<{
               );
             })}
           </ScrollView>
+
+          {mode === 'adjustment' && !isOwner && (
+            <View style={{ marginBottom: 12 }}>
+              <Text style={styles.pickerLabel}>Request Type *</Text>
+              <FilterChips
+                options={[
+                  { key: 'adjustment', label: 'Count Correction' },
+                  { key: 'stock_count', label: 'Physical Stock Count' },
+                ]}
+                selected={requestType}
+                onSelect={(k) => setRequestType(k as 'adjustment' | 'stock_count')}
+              />
+            </View>
+          )}
 
           {selectedItem && (
             <View style={styles.currentBalanceBox}>
@@ -521,7 +569,9 @@ export const TransactionsScreen: React.FC<{
                 : mode === 'stock_out'
                 ? 'Step 5: Review & Remove Stock'
                 : mode === 'adjustment'
-                ? 'Step 5: Review & Save Correction'
+                ? isOwner
+                  ? 'Step 5: Review & Save Correction'
+                  : 'Step 5: Submit Request for Owner Approval'
                 : 'Step 5: Review & Record Spoilage'
             }
             variant={mode === 'spoilage' || mode === 'stock_out' ? 'danger' : 'primary'}
@@ -530,6 +580,65 @@ export const TransactionsScreen: React.FC<{
             loading={submitting}
           />
         </View>
+      ) : mode === 'requests' ? (
+        <>
+          <Text style={[styles.formSubtitle, { marginBottom: 10 }]}>
+            Track shelf count &amp; stock correction requests sent for Owner review.
+          </Text>
+          {loading && adjustmentRequests.length === 0 ? (
+            <SkeletonList count={4} height={92} />
+          ) : adjustmentRequests.length === 0 ? (
+            <EmptyState
+              icon="clipboard-outline"
+              title="No count requests yet"
+              subtitle="Use Request Count to submit physical shelf counts when numbers differ."
+            />
+          ) : (
+            adjustmentRequests.map((req) => {
+              const badgeStatus =
+                req.status === 'approved'
+                  ? 'Available'
+                  : req.status === 'rejected'
+                  ? 'Out of Stock'
+                  : 'Low Stock';
+              const unit = req.inventory_item?.unit?.short_name || 'units';
+              return (
+                <View key={req.id} style={styles.txCard}>
+                  <View style={styles.txHeader}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.txItemName}>
+                        {req.inventory_item?.name || `Item #${req.inventory_item_id}`}
+                      </Text>
+                      <Text style={styles.txMeta}>
+                        {req.request_type === 'stock_count' ? 'Physical Stock Count' : 'Adjustment'} •{' '}
+                        {req.created_at ? new Date(req.created_at).toLocaleString() : ''}
+                      </Text>
+                    </View>
+                    <StatusBadge
+                      status={badgeStatus}
+                      label={req.status.toUpperCase()}
+                    />
+                  </View>
+                  <View style={styles.txNumbersRow}>
+                    <Text style={styles.txQtyText}>
+                      Before: {req.previous_quantity} {unit}
+                    </Text>
+                    <Text style={styles.txQtyText}>
+                      Counted: {req.counted_quantity} {unit}
+                    </Text>
+                  </View>
+                  <Text style={styles.txReason}>Reason: {req.reason}</Text>
+                  {req.review_notes ? (
+                    <Text style={[styles.txReason, { color: COLORS.secondary }]}>
+                      Owner Note{req.reviewer?.name ? ` (${req.reviewer.name})` : ''}:{' '}
+                      {req.review_notes}
+                    </Text>
+                  ) : null}
+                </View>
+              );
+            })
+          )}
+        </>
       ) : (
         <>
           <SearchBar

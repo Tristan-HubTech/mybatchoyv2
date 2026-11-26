@@ -582,4 +582,115 @@ class MobileApiVerificationTest extends TestCase
             }
         }
     }
+
+    public function test_mobile_owner_dashboard_pending_counts_supplier_po_receive_and_supplier_password_reset(): void
+    {
+        $ownerToken = $this->owner->createToken('OwnerPhone')->plainTextToken;
+        $staffToken = $this->staff->createToken('StaffPhone')->plainTextToken;
+
+        $supplier = Supplier::create([
+            'name' => 'Kalibo Broth Market',
+            'contact_person' => 'Mang Jose',
+            'phone' => '09171234567',
+            'is_active' => true,
+        ]);
+
+        // 1. Create Supplier Portal Account via API
+        $createSupAcc = $this->apiWithToken($ownerToken)->postJson('/api/v1/supplier-accounts', [
+            'supplier_id' => $supplier->id,
+            'name' => 'Jose Supplier',
+            'username' => 'mob-supplier',
+            'email' => 'mob-supplier@mybatchoy.test',
+            'password' => 'SupPass123!@#',
+            'password_confirmation' => 'SupPass123!@#',
+            'is_active' => true,
+            'current_password' => 'Password123!',
+        ]);
+        $createSupAcc->assertCreated()->assertJsonPath('supplier_account.username', 'mob-supplier');
+        $supplierUserId = (int) $createSupAcc->json('supplier_account.id');
+
+        // 2. Owner dispatches a Supplier PO (does not add stock until confirmed & received)
+        $createPo = $this->apiWithToken($ownerToken)->postJson('/api/v1/purchases', [
+            'supplier_id' => $supplier->id,
+            'fulfillment_mode' => 'supplier_po',
+            'purchase_date' => now()->toDateString(),
+            'notes' => 'Weekly noodle restock',
+            'items' => [
+                ['inventory_item_id' => $this->item->id, 'quantity' => 12, 'unit_cost' => 85],
+            ],
+        ]);
+        $createPo->assertCreated()
+            ->assertJsonPath('purchase.fulfillment_mode', 'supplier_po')
+            ->assertJsonPath('purchase.supplier_status', 'pending')
+            ->assertJsonPath('purchase.received_in_inventory', false);
+        $poId = (int) $createPo->json('purchase.id');
+        $this->assertEquals(40.0, (float) $this->item->fresh()->current_quantity);
+
+        // 3. Staff submits count adjustment request
+        $adjReq = $this->apiWithToken($staffToken)->postJson('/api/v1/adjustment-requests', [
+            'inventory_item_id' => $this->item->id,
+            'counted_quantity' => 38,
+            'request_type' => 'stock_count',
+            'reason' => 'Afternoon shelf recount',
+        ]);
+        $adjReq->assertCreated();
+        $adjId = (int) $adjReq->json('adjustment_request.id');
+
+        // 4. Dashboard overview exposes pending counts for both roles
+        $this->apiWithToken($ownerToken)->getJson('/api/v1/dashboard')
+            ->assertOk()
+            ->assertJsonPath('pending_counts.adjustments', 1)
+            ->assertJsonPath('pending_counts.supplier_pos', 1)
+            ->assertJsonPath('pending_counts.confirmed_po_receipts', 0);
+
+        $this->apiWithToken($staffToken)->getJson('/api/v1/dashboard')
+            ->assertOk()
+            ->assertJsonPath('summary.pending_adjustment_requests', 1);
+
+        // 5. Supplier logs in, confirms PO, then Owner marks PO received into inventory
+        $supLogin = $this->withoutToken()->postJson('/api/v1/auth/login', [
+            'username' => 'mob-supplier',
+            'password' => 'SupPass123!@#',
+            'device_name' => 'Supplier Phone',
+        ])->assertOk();
+        $supToken = (string) $supLogin->json('token');
+
+        $this->apiWithToken($supToken)->postJson("/api/v1/supplier/orders/{$poId}/confirm")
+            ->assertOk()
+            ->assertJsonPath('order.supplier_status', 'confirmed');
+
+        $this->apiWithToken($ownerToken)->getJson('/api/v1/dashboard')
+            ->assertOk()
+            ->assertJsonPath('pending_counts.confirmed_po_receipts', 1);
+
+        // Staff cannot receive PO (403)
+        $this->apiWithToken($staffToken)->postJson("/api/v1/purchases/{$poId}/receive")->assertForbidden();
+
+        // Owner marks confirmed PO received -> adds +12 stock (40 -> 52)
+        $this->apiWithToken($ownerToken)->postJson("/api/v1/purchases/{$poId}/receive")
+            ->assertOk()
+            ->assertJsonPath('purchase.received_in_inventory', true);
+        $this->assertEquals(52.0, (float) $this->item->fresh()->current_quantity);
+
+        // Double receive blocked (422)
+        $this->apiWithToken($ownerToken)->postJson("/api/v1/purchases/{$poId}/receive")->assertStatus(422);
+
+        // Owner approves adjustment request -> sets quantity to 38
+        $this->apiWithToken($ownerToken)->postJson("/api/v1/adjustment-requests/{$adjId}/approve", [
+            'review_notes' => 'Verified on shelf',
+        ])->assertOk();
+        $this->assertEquals(38.0, (float) $this->item->fresh()->current_quantity);
+
+        // 6. Owner resets Supplier password & existing supplier tokens are invalidated
+        $this->apiWithToken($ownerToken)->putJson("/api/v1/supplier-accounts/{$supplierUserId}/password", [
+            'current_password' => 'Password123!',
+            'password' => 'NewSupPass123!@#',
+            'password_confirmation' => 'NewSupPass123!@#',
+        ])->assertOk();
+
+        $this->assertDatabaseMissing('personal_access_tokens', [
+            'tokenable_type' => User::class,
+            'tokenable_id' => $supplierUserId,
+        ]);
+    }
 }

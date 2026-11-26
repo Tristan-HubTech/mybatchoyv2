@@ -424,9 +424,6 @@ class SingleActiveSessionTest extends TestCase
 
     public function test_owner_can_enable_totp_authenticator_mfa_and_use_it_for_session_recovery(): void
     {
-        $totp = app(TotpService::class);
-        $secret = $totp->generateSecret();
-
         // Staff holds an active mobile session
         $this->postJson('/api/v1/auth/login', [
             'username' => $this->staff->username,
@@ -434,16 +431,32 @@ class SingleActiveSessionTest extends TestCase
             'device_name' => 'Kitchen Phone',
         ])->assertOk();
 
-        // Owner sets up Authenticator App MFA on Settings
-        $this->actingAs($this->owner)->withSession(['_eb_pending_mfa_secret' => $secret]);
+        // Owner completes the 3-step MFA modal enrollment flow
+        $this->actingAs($this->owner);
+
+        $startResponse = $this->postJson(route('profile.mfa.start'))->assertOk();
+        $enrollmentId = (string) $startResponse->json('enrollment_id');
+        $secret = (string) $startResponse->json('setup_key');
         $setupCode = $this->currentTotpCode($secret);
 
-        $this->post(route('owner.settings.mfa.configure'), [
-            'current_password' => 'OwnerSecure2026!',
+        $this->postJson(route('profile.mfa.verify'), [
+            'enrollment_id' => $enrollmentId,
             'code' => $setupCode,
-        ])->assertRedirect(route('owner.settings.index'));
+            'current_password' => 'OwnerSecure2026!',
+        ])->assertOk();
+
+        $this->assertFalse((bool) $this->owner->fresh()->mfa_enabled);
+
+        $this->postJson(route('profile.mfa.confirm'), [
+            'enrollment_id' => $enrollmentId,
+            'acknowledged' => true,
+            'acknowledgment_method' => 'copied',
+        ])->assertOk();
 
         $this->assertTrue($this->owner->fresh()->mfa_enabled);
+
+        // Advance past the 30-second window so replay protection requires a fresh TOTP step
+        $this->travel(35)->seconds();
 
         // Owner uses Authenticator App TOTP code + password to revoke Staff's mobile session
         $recoveryCode = $this->currentTotpCode($secret);
@@ -477,7 +490,7 @@ class SingleActiveSessionTest extends TestCase
             }
         }
 
-        $counter = (int) floor(time() / 30);
+        $counter = (int) floor(now()->timestamp / 30);
         $hash = hash_hmac('sha1', pack('N*', 0, $counter), $binaryKey, true);
         $offset = ord($hash[19]) & 0x0F;
         $truncated = (

@@ -2,9 +2,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\BusinessAccessRequest;
 use App\Models\InventoryItem;
 use App\Models\InventoryTransaction;
 use App\Models\Purchase;
+use App\Models\Role;
+use App\Models\StockAdjustmentRequest;
+use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -80,6 +84,17 @@ class DashboardController extends Controller
             ->take(5)
             ->get();
 
+        $staffRoleId = Role::where('name', 'staff')->value('id');
+        $pendingCounts = [
+            'adjustments' => StockAdjustmentRequest::where('status', 'pending')->count(),
+            'supplier_pos' => Purchase::where('supplier_status', 'pending')->count(),
+            'confirmed_po_receipts' => Purchase::where('supplier_status', 'confirmed')->where('received_in_inventory', false)->count(),
+            'access_requests' => BusinessAccessRequest::where('status', 'pending')->count(),
+            'staff_requests' => $staffRoleId
+                ? User::where('role_id', $staffRoleId)->where('is_active', false)->whereNull('last_login_at')->count()
+                : 0,
+        ];
+
         $currentUser = Auth::user();
 
         return view('dashboard.owner', compact(
@@ -101,6 +116,7 @@ class DashboardController extends Controller
             'statusData',
             'recentTransactions',
             'recentPurchases',
+            'pendingCounts',
             'startDate',
             'endDate',
             'rangeKey',

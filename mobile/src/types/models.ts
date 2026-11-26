@@ -13,6 +13,9 @@ export interface UserProfile {
   permission_groups?: string[];
   is_active: boolean;
   mfa_enabled: boolean;
+  mfa_required?: boolean;
+  mfa_enrollment_required?: boolean;
+  backup_codes_remaining?: number;
   last_login_at: string | null;
   created_at?: string | null;
 }
@@ -114,9 +117,65 @@ export interface PurchaseModel {
   purchase_date: string;
   total_amount: number;
   notes: string | null;
+  fulfillment_mode?: 'direct_received' | 'supplier_po';
+  supplier_status?: 'pending' | 'confirmed' | 'rejected';
+  delivery_status?: 'awaiting_confirmation' | 'scheduled' | 'in_transit' | 'delivered' | 'cancelled';
+  received_in_inventory?: boolean;
+  invoice_number?: string | null;
+  delivery_notes?: string | null;
+  supplier_responded_at?: string | null;
+  delivered_at?: string | null;
   items_count: number;
   items?: PurchaseLineItemModel[];
   created_at?: string | null;
+}
+
+export interface PendingCounts {
+  adjustments: number;
+  supplier_pos: number;
+  confirmed_po_receipts: number;
+  access_requests: number;
+  staff_requests: number;
+}
+
+export interface StockAdjustmentRequestModel {
+  id: number;
+  inventory_item_id: number;
+  requested_by: number;
+  reviewed_by?: number | null;
+  request_type: 'adjustment' | 'stock_count';
+  previous_quantity: number | string;
+  counted_quantity: number | string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected';
+  review_notes?: string | null;
+  reviewed_at?: string | null;
+  created_at?: string | null;
+  inventory_item?: {
+    id: number;
+    name: string;
+    sku?: string;
+    current_quantity?: number | string;
+    unit?: { short_name: string; name?: string } | null;
+  } | null;
+  requester?: { id: number; name: string; username: string } | null;
+  reviewer?: { id: number; name: string; username: string } | null;
+}
+
+export interface BusinessAccessRequestModel {
+  id: number;
+  system_admin_id: number;
+  scope: string;
+  reason: string;
+  duration_minutes: number;
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'revoked';
+  review_notes?: string | null;
+  reviewed_at?: string | null;
+  expires_at?: string | null;
+  revoked_at?: string | null;
+  created_at?: string | null;
+  system_admin?: { id: number; name: string; username: string; email?: string } | null;
+  reviewer?: { id: number; name: string; username: string } | null;
 }
 
 export interface AuditLogModel {
@@ -163,5 +222,58 @@ export interface StockNotificationResponse {
   counts: StockNotificationCounts;
   notifications: StockNotificationItem[];
 }
+
+export interface ActiveSessionRecord {
+  user_id: number;
+  username: string;
+  name: string;
+  role: string | null;
+  device_info: string;
+  logged_in_at: string | null;
+  last_activity_at: string | null;
+  status: string;
+}
+
+export interface SettingsSystemInfo {
+  application_version?: string;
+  environment?: string;
+  database_driver?: string;
+  database_status: string;
+  single_active_session_status: string;
+  email_mfa_available?: boolean;
+  email_mfa_reason?: string | null;
+  owner_mfa_status: string;
+}
+
+export interface MfaStartResponse {
+  message: string;
+  enrollment_id: string;
+  setup_key: string;
+  otpauth_uri: string;
+  issuer: string;
+  account: string;
+  mandatory: boolean;
+}
+
+export interface MfaVerifyResponse {
+  message: string;
+  enrollment_id: string;
+  backup_codes: string[];
+  mfa_enabled: boolean;
+}
+
+export interface MfaConfirmResponse {
+  message: string;
+  mfa_enabled: boolean;
+  mfa_confirmed_at: string | null;
+  backup_codes_remaining: number;
+}
+
+export interface RegenerateBackupCodesResponse {
+  message: string;
+  backup_codes: string[];
+  backup_codes_remaining: number;
+}
+
 
 

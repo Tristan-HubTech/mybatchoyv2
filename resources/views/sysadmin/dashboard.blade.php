@@ -84,7 +84,7 @@
     </div>
 
     <div class="col-lg-7">
-        <x-table-card title="Recent Technical &amp; Security Events">
+        <x-table-card title="Recent Technical & Security Events">
             <x-slot:headerActions>
                 <a href="{{ route('sysadmin.security') }}" class="eb-panel-action">View All &rarr;</a>
             </x-slot:headerActions>

@@ -10,9 +10,10 @@ use App\Models\Unit;
 use App\Models\User;
 use App\Models\UserActiveSession;
 use App\Services\ActiveSessionManager;
+use App\Services\MailTransportGuard;
+use App\Services\MfaService;
 use App\Services\OwnerMfaService;
 use App\Services\PersistentStorage;
-use App\Services\TotpService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -24,7 +25,7 @@ use Throwable;
 
 class SettingsController extends Controller
 {
-    public function index(Request $request, ActiveSessionManager $sessions, TotpService $totp)
+    public function index(Request $request, ActiveSessionManager $sessions)
     {
         $settings = BusinessSetting::firstOrCreate(
             ['id' => 1],
@@ -54,16 +55,7 @@ class SettingsController extends Controller
             });
 
         $owner = $request->user();
-        $pendingMfaSecret = null;
-        $pendingMfaUri = null;
-        if ($owner && !$owner->mfa_enabled) {
-            $pendingMfaSecret = (string) $request->session()->get('_eb_pending_mfa_secret', '');
-            if ($pendingMfaSecret === '') {
-                $pendingMfaSecret = $totp->generateSecret();
-                $request->session()->put('_eb_pending_mfa_secret', $pendingMfaSecret);
-            }
-            $pendingMfaUri = $totp->provisioningUri($owner, $pendingMfaSecret);
-        }
+        $request->session()->forget('_eb_pending_mfa_secret');
 
         $staffRoleId = Role::where('name', 'staff')->value('id');
         $staffAccounts = $staffRoleId
@@ -76,17 +68,11 @@ class SettingsController extends Controller
             'categories' => InventoryCategory::withCount('items')->orderBy('name')->get(),
             'units' => Unit::withCount('items')->orderBy('name')->get(),
             'activeSessions' => $activeSessions,
-            'pendingMfaSecret' => $pendingMfaSecret,
-            'pendingMfaUri' => $pendingMfaUri,
+            'backupCodesRemaining' => $owner ? $owner->remainingBackupCodesCount() : 0,
+            'emailMfaAvailable' => MailTransportGuard::isSafeForOtp(),
+            'emailMfaReason' => MailTransportGuard::businessUnavailableReason(),
             'staffAccounts' => $staffAccounts,
             'staffAccessVerified' => $staffAccessVerified,
-            'systemInfo' => [
-                'application_version' => app()->version(),
-                'environment' => config('app.env'),
-                'database_driver' => DB::connection()->getDriverName(),
-                'database_status' => DB::select('SELECT 1') ? 'Connected' : 'Unavailable',
-                'session_driver' => config('session.driver'),
-            ],
         ]);
     }
 
@@ -99,86 +85,46 @@ class SettingsController extends Controller
             ->with('success', 'A 6-digit MFA verification code has been sent to your Owner email address.');
     }
 
-    public function configureAuthenticator(Request $request, TotpService $totp)
+    public function configureAuthenticator(Request $request)
     {
-        $validated = $request->validate([
-            'current_password' => 'required|string',
-            'code' => 'required|digits:6',
-        ]);
-
-        $owner = $request->user();
-        if (!Hash::check((string) $validated['current_password'], $owner->getAuthPassword())) {
-            throw ValidationException::withMessages([
-                'current_password' => ['The Owner/Admin password entered is incorrect.'],
-            ]);
-        }
-
-        $secret = (string) $request->session()->get('_eb_pending_mfa_secret', '');
-        if ($secret === '' || !$totp->verifyCode($secret, (string) $validated['code'])) {
-            throw ValidationException::withMessages([
-                'code' => ['Invalid 6-digit Authenticator verification code. Please check your app clock and try again.'],
-            ]);
-        }
-
-        DB::transaction(function () use ($owner, $secret, $request): void {
-            $owner->forceFill([
-                'mfa_enabled' => true,
-                'mfa_secret' => $secret,
-            ])->save();
-
-            AuditLog::create([
-                'user_id' => $owner->id,
-                'action' => 'owner_mfa_enabled',
-                'model_type' => User::class,
-                'model_id' => $owner->id,
-                'details' => 'Owner/Admin enabled Authenticator App MFA.',
-                'ip_address' => $request->ip(),
-                'user_agent' => $request->userAgent(),
-            ]);
-        });
-
         $request->session()->forget('_eb_pending_mfa_secret');
 
-        return redirect()
-            ->route('owner.settings.index')
-            ->with('success', 'Authenticator App MFA is now enabled for your Owner account.');
+        throw ValidationException::withMessages([
+            'code' => ['Direct single-step MFA setup is disabled. Use the 3-step Authenticator Setup Modal to verify your code and confirm backup recovery codes.'],
+        ]);
     }
 
-    public function disableAuthenticator(Request $request, OwnerMfaService $mfa)
+    public function disableAuthenticator(Request $request, OwnerMfaService $mfa, MfaService $mfaService)
     {
         $validated = $request->validate([
             'current_password' => 'required|string',
-            'mfa_code' => 'required|digits:6',
+            'mfa_code' => 'required|string|max:32',
         ]);
 
         $owner = $request->user();
+        if ($owner->mfa_required) {
+            throw ValidationException::withMessages([
+                'mfa_code' => ['Multi-factor authentication is mandatory for your account and cannot be disabled.'],
+            ]);
+        }
+
         $mfa->verifyPasswordAndMfa(
             $owner,
             (string) $validated['current_password'],
             (string) $validated['mfa_code'],
-            'security_verification'
+            'security_verification',
+            $request
         );
 
-        DB::transaction(function () use ($owner, $request): void {
-            $owner->forceFill([
-                'mfa_enabled' => false,
-                'mfa_secret' => null,
-            ])->save();
+        $mfaService->clearUserMfaState($owner, $request);
 
-            AuditLog::create([
-                'user_id' => $owner->id,
-                'action' => 'owner_mfa_disabled',
-                'model_type' => User::class,
-                'model_id' => $owner->id,
-                'details' => 'Owner/Admin disabled Authenticator App MFA.',
-                'ip_address' => $request->ip(),
-                'user_agent' => $request->userAgent(),
-            ]);
-        });
+        $message = MailTransportGuard::isSafeForOtp()
+            ? 'Authenticator App MFA disabled. Email MFA verification remains required for sensitive recovery actions.'
+            : 'Authenticator App MFA disabled. Email MFA codes are unavailable until SMTP is configured in .env.';
 
         return redirect()
             ->route('owner.settings.index')
-            ->with('success', 'Authenticator App MFA disabled. Email MFA verification remains required for sensitive recovery actions.');
+            ->with('success', $message);
     }
 
     public function revokeActiveSession(Request $request, User $user, ActiveSessionManager $sessions, OwnerMfaService $mfa)
@@ -187,14 +133,15 @@ class SettingsController extends Controller
 
         $validated = $request->validate([
             'current_password' => 'required|string',
-            'mfa_code' => 'required|digits:6',
+            'mfa_code' => 'required|string|max:32',
         ]);
 
         $mfa->verifyPasswordAndMfa(
             $request->user(),
             (string) $validated['current_password'],
             (string) $validated['mfa_code'],
-            'security_verification'
+            'security_verification',
+            $request
         );
 
         $sessions->revokeByOwner($user, $request->user(), $request);
@@ -210,8 +157,8 @@ class SettingsController extends Controller
         $rules = [
             'current_password' => 'required|string',
         ];
-        if ($owner?->mfa_enabled && !empty($owner->mfa_secret)) {
-            $rules['mfa_code'] = 'required|string|size:6';
+        if ($owner?->hasMfaEnabled()) {
+            $rules['mfa_code'] = 'required|string|max:32';
         }
 
         $validated = $request->validate($rules);
@@ -224,7 +171,7 @@ class SettingsController extends Controller
         );
 
         $request->session()->put('_eb_staff_access_verified_at', now()->timestamp);
-        $request->session()->put('_eb_staff_access_mfa_state', (bool) ($owner?->mfa_enabled && !empty($owner->mfa_secret)));
+        $request->session()->put('_eb_staff_access_mfa_state', (bool) $owner?->hasMfaEnabled());
 
         AuditLog::create([
             'user_id' => $owner->id,
@@ -310,7 +257,7 @@ class SettingsController extends Controller
         }
 
         $owner = $request->user();
-        $mfaCurrentlyEnabled = (bool) ($owner?->mfa_enabled && !empty($owner->mfa_secret));
+        $mfaCurrentlyEnabled = (bool) $owner?->hasMfaEnabled();
         $verifiedMfaState = (bool) $request->session()->get('_eb_staff_access_mfa_state', false);
 
         return $verifiedMfaState === $mfaCurrentlyEnabled;

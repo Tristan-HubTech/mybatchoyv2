@@ -6,7 +6,7 @@
 <x-page-header
     section="Operations"
     breadcrumb="Count Requests"
-    title="Stock Count &amp; Adjustment Requests"
+    title="Stock Count & Adjustment Requests"
     subtitle="Submit physical count discrepancies for Owner review and approval. You cannot approve your own requests.">
     <x-slot:actions>
         <a href="{{ route('staff.transactions.index') }}" class="btn btn-outline-light">&larr; Stock History</a>
@@ -68,9 +68,10 @@
                         <thead>
                             <tr>
                                 <th>Item</th>
+                                <th>Type</th>
                                 <th class="text-end">System</th>
                                 <th class="text-end">Counted</th>
-                                <th>Reason</th>
+                                <th>Reason &amp; Owner Decision</th>
                                 <th>Status</th>
                             </tr>
                         </thead>
@@ -86,9 +87,17 @@
                                 @endphp
                                 <tr>
                                     <td class="fw-semibold text-white" data-label="Item">{{ $req->inventoryItem?->name ?? 'Item' }}</td>
+                                    <td data-label="Type">
+                                        <x-status-badge variant="neutral" :label="$req->request_type === 'stock_count' ? 'Stock Count' : 'Adjustment'" />
+                                    </td>
                                     <td class="text-end small muted" data-label="System">{{ rtrim(rtrim(number_format((float) $req->previous_quantity, 3), '0'), '.') ?: '0' }} {{ $unit }}</td>
                                     <td class="text-end fw-bold text-warning" data-label="Counted">{{ rtrim(rtrim(number_format((float) $req->counted_quantity, 3), '0'), '.') ?: '0' }} {{ $unit }}</td>
-                                    <td class="small text-white" data-label="Reason">{{ $req->reason }}</td>
+                                    <td class="small text-white" data-label="Reason">
+                                        <div>{{ $req->reason }}</div>
+                                        @if ($req->review_notes)
+                                            <div class="small mt-1 {{ $req->status === 'rejected' ? 'text-danger' : 'muted' }}">Owner note: {{ $req->review_notes }}</div>
+                                        @endif
+                                    </td>
                                     <td data-label="Status">
                                         <x-status-badge :variant="$variant" :label="ucfirst($req->status)" />
                                     </td>

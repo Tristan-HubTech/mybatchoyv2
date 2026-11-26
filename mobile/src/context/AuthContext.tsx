@@ -2,10 +2,16 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import {
   apiRequest,
   getStoredToken,
+  setOnMfaRequired,
   setOnUnauthorized,
   setStoredToken,
 } from '../services/api';
 import { BusinessSummary, UserProfile } from '../types/models';
+
+export interface LoginStepResult {
+  mfaRequired: boolean;
+  mfaToken?: string;
+}
 
 interface AuthContextValue {
   user: UserProfile | null;
@@ -13,7 +19,8 @@ interface AuthContextValue {
   initializing: boolean;
   sessionNotice: string | null;
   clearSessionNotice: () => void;
-  login: (username: string, password: string) => Promise<void>;
+  login: (username: string, password: string) => Promise<LoginStepResult>;
+  verifyMfaLogin: (mfaToken: string, code: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -41,6 +48,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (reason) {
         setSessionNotice(reason);
       }
+    });
+    setOnMfaRequired(() => {
+      setUser((prev) => (prev ? { ...prev, mfa_enrollment_required: true } : prev));
     });
   }, []);
 
@@ -75,12 +85,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
-  const login = useCallback(async (username: string, password: string) => {
+  const finalizeAuthenticatedSession = useCallback(async (token: string, loggedInUser: UserProfile) => {
+    await setStoredToken(token);
+    setUser(loggedInUser);
+
+    if (loggedInUser.mfa_enrollment_required) {
+      return;
+    }
+
+    try {
+      const meData = await apiRequest<{ user: UserProfile; business: BusinessSummary }>('/auth/me');
+      setUser(meData.user);
+      setBusiness(meData.business);
+    } catch {
+      // Keep login user state if /auth/me fails transiently
+    }
+  }, []);
+
+  const login = useCallback(async (username: string, password: string): Promise<LoginStepResult> => {
     setSessionNotice(null);
     const data = await apiRequest<{
-      token: string;
-      user: UserProfile;
-      session_timeout_minutes: number;
+      mfa_required?: boolean;
+      mfa_enrollment_required?: boolean;
+      mfa_token?: string;
+      token?: string;
+      user?: UserProfile;
+      session_timeout_minutes?: number;
     }>('/auth/login', {
       method: 'POST',
       body: {
@@ -91,17 +121,45 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       skipAuthRedirect: true,
     });
 
-    await setStoredToken(data.token);
-    setUser(data.user);
-
-    try {
-      const meData = await apiRequest<{ user: UserProfile; business: BusinessSummary }>('/auth/me');
-      setUser(meData.user);
-      setBusiness(meData.business);
-    } catch {
-      // Keep login user state if /auth/me fails transiently
+    if (data.mfa_required && data.mfa_token) {
+      return {
+        mfaRequired: true,
+        mfaToken: data.mfa_token,
+      };
     }
-  }, []);
+
+    if (!data.token || !data.user) {
+      throw new Error('Authentication response was incomplete.');
+    }
+
+    const hydratedUser: UserProfile = {
+      ...data.user,
+      mfa_enrollment_required: Boolean(
+        data.mfa_enrollment_required ?? data.user.mfa_enrollment_required
+      ),
+    };
+
+    await finalizeAuthenticatedSession(data.token, hydratedUser);
+    return { mfaRequired: false };
+  }, [finalizeAuthenticatedSession]);
+
+  const verifyMfaLogin = useCallback(async (mfaToken: string, code: string) => {
+    setSessionNotice(null);
+    const data = await apiRequest<{
+      token: string;
+      user: UserProfile;
+    }>('/auth/mfa/verify', {
+      method: 'POST',
+      body: {
+        mfa_token: mfaToken,
+        code: code.trim(),
+        device_name: 'MyBatchoy Expo Go Mobile',
+      },
+      skipAuthRedirect: true,
+    });
+
+    await finalizeAuthenticatedSession(data.token, data.user);
+  }, [finalizeAuthenticatedSession]);
 
   const logout = useCallback(async () => {
     try {
@@ -124,6 +182,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         sessionNotice,
         clearSessionNotice,
         login,
+        verifyMfaLogin,
         logout,
         refreshProfile,
       }}

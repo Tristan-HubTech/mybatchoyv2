@@ -6,6 +6,7 @@ use App\Models\AuditLog;
 use App\Models\InventoryItem;
 use App\Models\InventoryTransaction;
 use App\Models\StockAdjustmentRequest;
+use App\Services\StockNotificationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -124,6 +125,8 @@ class StockAdjustmentRequestController extends Controller
                 'user_agent' => $request->userAgent(),
             ]);
         });
+
+        StockNotificationService::clearStockCache();
 
         return redirect()->route('owner.adjustments.index')->with('success', 'Stock adjustment request approved and applied to inventory.');
     }

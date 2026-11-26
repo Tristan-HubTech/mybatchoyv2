@@ -5,8 +5,8 @@
 @section('content')
 <x-page-header
     section="Supplier Portal"
-    breadcrumb="Profile"
-    :title="$supplier->name . ' — Contact Profile'"
+    breadcrumb="Company Contact"
+    :title="$supplier->name . ' — Company Contact Profile'"
     subtitle="Update your business contact details used for purchase order coordination.">
     <x-slot:actions>
         <a href="{{ route('supplier.dashboard') }}" class="btn btn-outline-light">&larr; Dashboard</a>
@@ -62,7 +62,7 @@
     <div class="col-lg-5">
         <div class="eb-panel-card">
             <div class="eb-panel-header">
-                <h2 class="h6 fw-bold mb-0 text-white">Portal Login Security</h2>
+                <h2 class="h6 fw-bold mb-0 text-white">Portal Login &amp; 2FA Security</h2>
             </div>
             <div class="eb-panel-body">
                 <dl class="row small mb-3">
@@ -71,7 +71,7 @@
                     <dt class="col-4 muted">Email</dt>
                     <dd class="col-8 text-white">{{ $user->email }}</dd>
                 </dl>
-                <a href="{{ route('profile.show') }}" class="btn btn-outline-light w-100">Change Account Password &rarr;</a>
+                <a href="{{ route('profile.show') }}" class="btn btn-outline-light w-100">Change Password &amp; 2FA Security &rarr;</a>
             </div>
         </div>
     </div>

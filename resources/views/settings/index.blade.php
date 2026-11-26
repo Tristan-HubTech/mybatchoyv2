@@ -14,7 +14,7 @@
     title="Settings"
     subtitle="Configure business details, security timeouts, stock alert thresholds, categories, measurement units, and mobile app access.">
     <x-slot:actions>
-        <a href="{{ route('owner.backup.index') }}" class="btn btn-outline-warning">Backup &amp; system health</a>
+        <a href="{{ route('owner.backup.index') }}" class="btn btn-outline-warning">Business Backup &amp; Recovery</a>
     </x-slot:actions>
 </x-page-header>
 
@@ -22,7 +22,7 @@
     <a href="#business-settings" class="eb-tab-link active">Business &amp; Security</a>
     <a href="#inventory-defaults" class="eb-tab-link">Inventory Defaults</a>
     <a href="#categories-units" class="eb-tab-link">Categories &amp; Units</a>
-    <a href="#operational-status" class="eb-tab-link">Alerts &amp; Health</a>
+    <a href="#operational-status" class="eb-tab-link">Alerts &amp; Interface</a>
     <a href="#mobile-app-download" class="eb-tab-link">Mobile App APK</a>
 </div>
 
@@ -148,6 +148,11 @@
     </div>
 </form>
 
+@php
+    $emailMfaAvailable = $emailMfaAvailable ?? \App\Services\MailTransportGuard::isSafeForOtp();
+    $emailMfaReason = $emailMfaReason ?? \App\Services\MailTransportGuard::businessUnavailableReason();
+@endphp
+
 <!-- Active Sessions & Recovery (Owner Only) -->
 <section class="eb-panel-card mb-4" id="active-sessions-card" aria-labelledby="active-sessions-title">
     <div class="eb-panel-header">
@@ -158,95 +163,107 @@
     </div>
     <div class="eb-panel-body">
         <p class="small mb-3" style="color: #BDBDBD;">
-            View which device or browser is currently signed in for each account. If a device is lost or a browser crashes, request a 6-digit MFA code to your Owner email (or use your Authenticator app) and confirm your password to safely unlock that account.
+            View which device or browser is currently signed in for each account. If a device is lost or a browser crashes, verify your Owner password alongside your Authenticator app code, a backup recovery code, or an email security code (when outbound email is enabled) to revoke the stuck session.
         </p>
+
+        @if (!$emailMfaAvailable)
+            <div class="alert alert-warning py-2 px-3 small mb-3" id="owner-email-mfa-unavailable-notice" role="status">
+                <strong>Email OTP Unavailable:</strong> {{ $emailMfaReason }}
+            </div>
+        @endif
 
         <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3 pb-3 border-bottom" style="border-color: #2A2A2A !important;">
             <div class="small" style="color: #BDBDBD;">
                 Recovery verification email: <strong class="text-white">{{ auth()->user()?->email }}</strong>
             </div>
             <div class="d-flex flex-wrap gap-2">
-                <form method="POST" action="{{ route('owner.settings.mfa.challenge') }}" data-safe-submit>
-                    @csrf
-                    <button type="submit" class="btn btn-sm btn-outline-warning" data-loading-label="Sending code...">
-                        Send 6-Digit MFA Code to Email
-                    </button>
-                </form>
-                <button
-                    type="button"
-                    class="btn btn-sm btn-outline-light"
-                    data-bs-toggle="collapse"
-                    data-bs-target="#owner-mfa-setup-panel"
-                    aria-expanded="false"
-                    aria-controls="owner-mfa-setup-panel"
-                >
-                    {{ auth()->user()?->mfa_enabled ? 'Manage Authenticator App MFA' : 'Set up Authenticator App MFA' }}
-                </button>
-            </div>
-        </div>
-
-        <div class="collapse mb-4" id="owner-mfa-setup-panel">
-            <div class="p-3 rounded-3" style="background: #141414; border: 1px solid #2A2A2A;">
-                @if (auth()->user()?->mfa_enabled)
-                    <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 mb-3">
-                        <div>
-                            <div class="fw-semibold text-white">Authenticator App MFA is Active</div>
-                            <div class="small" style="color: #BDBDBD;">You can enter 6-digit codes from your Authenticator app during session recovery.</div>
-                        </div>
-                        <x-status-badge variant="success" label="Configured" />
-                    </div>
-                    <form method="POST" action="{{ route('owner.settings.mfa.disable') }}" class="row g-2 align-items-end" data-safe-submit>
+                @if ($emailMfaAvailable)
+                    <form method="POST" action="{{ route('owner.settings.mfa.challenge') }}" data-safe-submit>
                         @csrf
-                        @method('DELETE')
-                        <div class="col-md-4">
-                            <label for="disable-mfa-password" class="form-label small">Owner password</label>
-                            <input id="disable-mfa-password" name="current_password" type="password" class="form-control form-control-sm" required>
-                        </div>
-                        <div class="col-md-4">
-                            <label for="disable-mfa-code" class="form-label small">6-digit MFA code</label>
-                            <input id="disable-mfa-code" name="mfa_code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" class="form-control form-control-sm" placeholder="123456" required>
-                        </div>
-                        <div class="col-md-4">
-                            <button type="submit" class="btn btn-sm btn-outline-danger w-100">Disable Authenticator MFA</button>
-                        </div>
+                        <button type="submit" class="btn btn-sm btn-outline-warning" data-loading-label="Sending code...">
+                            Send 6-Digit MFA Code to Email
+                        </button>
                     </form>
-                @elseif ($pendingMfaSecret)
-                    <div class="row g-3 align-items-center">
-                        <div class="col-auto">
-                            <div
-                                class="eb-offline-qr rounded bg-white p-2 d-inline-flex align-items-center justify-content-center"
-                                style="width: 128px; height: 128px;"
-                                data-qr-text="{{ $pendingMfaUri ?? '' }}"
-                                data-qr-size="128"
-                                role="img"
-                                aria-label="Authenticator App MFA setup QR code"
-                            ></div>
-                        </div>
-                        <div class="col">
-                            <div class="fw-semibold text-white mb-1">Pair an Authenticator App (Optional)</div>
-                            <p class="small mb-2" style="color: #BDBDBD;">
-                                Scan the QR code with Google Authenticator or Microsoft Authenticator, or enter setup key:
-                                <code class="text-warning user-select-all">{{ $pendingMfaSecret }}</code>
-                            </p>
-                            <form method="POST" action="{{ route('owner.settings.mfa.configure') }}" class="row g-2 align-items-end" data-safe-submit>
-                                @csrf
-                                <div class="col-md-4">
-                                    <label for="enable-mfa-password" class="form-label small">Owner password</label>
-                                    <input id="enable-mfa-password" name="current_password" type="password" class="form-control form-control-sm" required>
-                                </div>
-                                <div class="col-md-4">
-                                    <label for="enable-mfa-code" class="form-label small">6-digit app code</label>
-                                    <input id="enable-mfa-code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" class="form-control form-control-sm" placeholder="123456" required>
-                                </div>
-                                <div class="col-md-4">
-                                    <button type="submit" class="btn btn-sm btn-primary w-100">Enable Authenticator MFA</button>
-                                </div>
-                            </form>
-                        </div>
-                    </div>
+                @else
+                    <button
+                        type="button"
+                        class="btn btn-sm btn-outline-secondary"
+                        id="owner-email-mfa-disabled-btn"
+                        disabled
+                        aria-disabled="true"
+                        title="Ask your System Administrator to enable outbound email for Email OTP"
+                    >
+                        Email OTP Unavailable
+                    </button>
+                @endif
+                @if (auth()->user()?->hasMfaEnabled())
+                    <button
+                        type="button"
+                        class="btn btn-sm btn-outline-warning"
+                        data-mfa-regenerate-trigger
+                    >
+                        Regenerate Backup Codes
+                    </button>
+                    <button
+                        type="button"
+                        class="btn btn-sm btn-outline-light"
+                        data-bs-toggle="collapse"
+                        data-bs-target="#owner-mfa-manage-panel"
+                        aria-expanded="false"
+                        aria-controls="owner-mfa-manage-panel"
+                    >
+                        Manage Authenticator App MFA
+                    </button>
+                @else
+                    <button
+                        type="button"
+                        class="btn btn-sm btn-primary"
+                        id="owner-open-mfa-setup-btn"
+                        data-mfa-setup-trigger
+                    >
+                        Set up Authenticator App MFA
+                    </button>
                 @endif
             </div>
         </div>
+
+        @if (auth()->user()?->hasMfaEnabled())
+            <div class="collapse mb-4" id="owner-mfa-manage-panel">
+                <div class="p-3 rounded-3" style="background: #141414; border: 1px solid #2A2A2A;">
+                    <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 mb-3">
+                        <div>
+                            <div class="fw-semibold text-white">Authenticator App MFA is Active</div>
+                            <div class="small" style="color: #BDBDBD;">
+                                Required on sign-in and sensitive recovery actions. Unused backup codes remaining:
+                                <strong class="text-white">{{ $backupCodesRemaining ?? auth()->user()?->remainingBackupCodesCount() }}</strong>
+                            </div>
+                        </div>
+                        <x-status-badge variant="success" label="Configured" />
+                    </div>
+                    @if (!auth()->user()?->mfa_required)
+                        <form method="POST" action="{{ route('owner.settings.mfa.disable') }}" class="row g-2 align-items-end" data-safe-submit>
+                            @csrf
+                            @method('DELETE')
+                            <div class="col-md-4">
+                                <label for="disable-mfa-password" class="form-label small">Owner password</label>
+                                <input id="disable-mfa-password" name="current_password" type="password" class="form-control form-control-sm" required>
+                            </div>
+                            <div class="col-md-4">
+                                <label for="disable-mfa-code" class="form-label small">MFA or Backup Code</label>
+                                <input id="disable-mfa-code" name="mfa_code" type="text" maxlength="32" class="form-control form-control-sm" placeholder="123456 or XXXX-XXXX" required>
+                            </div>
+                            <div class="col-md-4">
+                                <button type="submit" class="btn btn-sm btn-outline-danger w-100">Disable Authenticator MFA</button>
+                            </div>
+                        </form>
+                    @else
+                        <div class="small text-warning">
+                            Multi-factor authentication is mandatory for your account and cannot be disabled.
+                        </div>
+                    @endif
+                </div>
+            </div>
+        @endif
 
         <div class="eb-table-card">
             <div class="table-responsive">
@@ -329,9 +346,15 @@
                         <input id="revoke-owner-password" name="current_password" type="password" class="form-control" autocomplete="current-password" required>
                     </div>
                     <div class="mb-2">
-                        <label for="revoke-mfa-code" class="form-label">6-digit MFA verification code <span class="text-danger">*</span></label>
-                        <input id="revoke-mfa-code" name="mfa_code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" class="form-control" placeholder="Enter 6-digit code" required>
-                        <div class="form-text">Use your Authenticator app or click &ldquo;Send 6-Digit MFA Code to Email&rdquo; first.</div>
+                        <label for="revoke-mfa-code" class="form-label">MFA verification or backup code <span class="text-danger">*</span></label>
+                        <input id="revoke-mfa-code" name="mfa_code" type="text" maxlength="32" class="form-control" placeholder="123456 or XXXX-XXXX" required>
+                        <div class="form-text">
+                            @if ($emailMfaAvailable)
+                                Use your Authenticator app, a backup code, or click &ldquo;Send 6-Digit MFA Code to Email&rdquo; first.
+                            @else
+                                Enter your 6-digit Authenticator app code or a single-use backup recovery code (Email OTP requires SMTP in .env).
+                            @endif
+                        </div>
                     </div>
                 </div>
                 <div class="modal-footer" style="border-color: #2A2A2A;">
@@ -435,18 +458,16 @@ document.addEventListener('DOMContentLoaded', function () {
                         @enderror
                     </div>
 
-                    @if (auth()->user()?->mfa_enabled)
+                    @if (auth()->user()?->hasMfaEnabled())
                         <div class="col-md-4">
-                            <label for="staff-access-verify-mfa" class="form-label small">6-digit MFA code</label>
+                            <label for="staff-access-verify-mfa" class="form-label small">MFA or Backup Code</label>
                             <input
                                 id="staff-access-verify-mfa"
                                 name="mfa_code"
                                 type="text"
-                                inputmode="numeric"
-                                pattern="[0-9]{6}"
-                                maxlength="6"
+                                maxlength="32"
                                 class="form-control @error('mfa_code') is-invalid @enderror"
-                                placeholder="123456"
+                                placeholder="123456 or XXXX-XXXX"
                                 required
                             >
                             @error('mfa_code')
@@ -697,9 +718,8 @@ document.addEventListener('DOMContentLoaded', function () {
             </div>
             <div class="eb-panel-body">
                 <ul class="small mb-0 ps-3" style="color: #BDBDBD; line-height: 1.75;">
-                    <li>Low-stock and out-of-stock conditions appear immediately on dashboards and the alert bell using each item's thresholds.</li>
-                    <li>Email alert preferences are disabled because email notifications are not configured.</li>
-                    <li>Expiration notifications are unavailable since inventory items do not track expiration dates.</li>
+                    <li>Low-stock, out-of-stock, and reorder warnings appear immediately on dashboards and the top alert bell using each item's thresholds.</li>
+                    <li>Recent 7-day spoilage alerts notify Owner/Admin across all accounts and Staff for their own entries.</li>
                 </ul>
             </div>
         </section>
@@ -719,29 +739,6 @@ document.addEventListener('DOMContentLoaded', function () {
                     <dd class="col-7 mb-2 text-white fw-semibold">Dark theme (Eustace Batchoy Standard)</dd>
                     <dt class="col-5 mb-0" style="color: #BDBDBD;">Sidebar</dt>
                     <dd class="col-7 mb-0" style="color: #BDBDBD;">Collapse state saves automatically in this browser.</dd>
-                </dl>
-            </div>
-        </section>
-    </div>
-
-    <div class="col-12">
-        <section class="eb-panel-card" aria-labelledby="system-settings-title">
-            <div class="eb-panel-header">
-                <div class="eb-panel-title">
-                    <span id="system-settings-title">Application health</span>
-                </div>
-                <x-status-badge :variant="$systemInfo['database_status'] === 'Connected' ? 'success' : 'danger'" :label="$systemInfo['database_status']" />
-            </div>
-            <div class="eb-panel-body">
-                <dl class="row mb-0 small">
-                    <dt class="col-sm-3 mb-2" style="color: #BDBDBD;">Application version</dt>
-                    <dd class="col-sm-9 mb-2 text-white">Laravel {{ $systemInfo['application_version'] }}</dd>
-                    <dt class="col-sm-3 mb-2" style="color: #BDBDBD;">Environment</dt>
-                    <dd class="col-sm-9 mb-2 text-white">{{ $systemInfo['environment'] }}</dd>
-                    <dt class="col-sm-3 mb-2" style="color: #BDBDBD;">Database</dt>
-                    <dd class="col-sm-9 mb-2 text-white">{{ $systemInfo['database_driver'] }} &middot; {{ $systemInfo['database_status'] }}</dd>
-                    <dt class="col-sm-3 mb-0" style="color: #BDBDBD;">Session storage</dt>
-                    <dd class="col-sm-9 mb-0 text-white">{{ $systemInfo['session_driver'] }}</dd>
                 </dl>
             </div>
         </section>
@@ -789,7 +786,7 @@ document.addEventListener('DOMContentLoaded', function () {
                                 <div class="text-danger small mt-1">{{ $message }}</div>
                             @enderror
                             <div class="form-text mt-1">
-                                Or place your built file at <code>public/downloads/mybatchoy.apk</code>, or set <code>MOBILE_APK_URL</code> / <code>APK_DISK=s3</code> in serverless environments. Direct URL: <code>{{ $qrApkUrl }}</code>
+                                Upload your built Android installer package here, or ask your System Administrator to configure an external download link. Direct link: <code>{{ $qrApkUrl }}</code>
                             </div>
                         </form>
                     </div>
@@ -811,4 +808,6 @@ document.addEventListener('DOMContentLoaded', function () {
         </section>
     </div>
 </div>
+
+@include('components.mfa-setup-modal', ['user' => auth()->user()])
 @endsection

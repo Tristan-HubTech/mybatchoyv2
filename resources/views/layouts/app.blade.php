@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>{{ config('app.name', 'MyBatchoy') }} - @yield('title', 'Inventory System')</title>
     @if (app()->environment('production'))
         <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
@@ -2137,10 +2138,12 @@
                         </div>
                     </div>
                     <div class="topbar-meta">
-                        <button type="button" class="btn btn-sm btn-outline-warning d-none d-lg-inline-flex align-items-center gap-1" id="openHelpGuideBtn" onclick="openHelpGuideModal()" title="Open step-by-step instructions">
-                            <span aria-hidden="true">?</span>
-                            <span class="d-none d-md-inline">Quick Help</span>
-                        </button>
+                        @if($userRole !== 'system_admin')
+                            <button type="button" class="btn btn-sm btn-outline-warning d-none d-lg-inline-flex align-items-center gap-1" id="openHelpGuideBtn" onclick="openHelpGuideModal()" title="Open step-by-step instructions">
+                                <span aria-hidden="true">?</span>
+                                <span class="d-none d-md-inline">Quick Help</span>
+                            </button>
+                        @endif
 
                         <div class="dropdown eb-notif-wrap">
                             <button
@@ -2291,7 +2294,9 @@
                                     <div class="muted" style="font-size: 0.72rem;">{{ $userRoleLabel }}</div>
                                 </li>
                                 <li><a class="dropdown-item py-2 small text-white" href="{{ route('profile.show') }}">My Profile</a></li>
-                                <li><button class="dropdown-item py-2 small text-warning" type="button" onclick="openHelpGuideModal()">Quick Help Guide</button></li>
+                                @if($userRole !== 'system_admin')
+                                    <li><button class="dropdown-item py-2 small text-warning" type="button" onclick="openHelpGuideModal()">Quick Help Guide</button></li>
+                                @endif
                                 <li><hr class="dropdown-divider border-border"></li>
                                 <li>
                                     <form method="POST" action="{{ route('logout') }}" class="m-0">

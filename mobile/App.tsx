@@ -32,7 +32,9 @@ import {
   SettingsLaunchRequest,
   SettingsProfileScreen,
 } from './src/screens/SettingsProfileScreen';
+import { SupplierPortalScreen } from './src/screens/SupplierPortalScreen';
 import { FirstTimeGuideModal, useFirstTimeGuide } from './src/components/FirstTimeGuide';
+import { MfaSetupModal } from './src/components/MfaSetupModal';
 import { NotificationsModal } from './src/components/NotificationsModal';
 import { DrawerAction, MobileDrawerMenu } from './src/components/MobileDrawerMenu';
 import {
@@ -85,8 +87,9 @@ const STAFF_BOTTOM_TABS: BottomNavTab[] = [
 ];
 
 const MainShell: React.FC = () => {
-  const { user, business, initializing, logout } = useAuth();
+  const { user, business, initializing, logout, refreshProfile } = useAuth();
   const [navState, setNavState] = useState(createInitialShellState);
+  const [mandatoryModalOpen, setMandatoryModalOpen] = useState(true);
   const activeTab = navState.activeTab;
   const activeDrawerKey = navState.activeDrawerKey;
   const visitedTabs = navState.visitedTabs;
@@ -125,12 +128,18 @@ const MainShell: React.FC = () => {
     setNotifVisible(false);
     setDrawerVisible(false);
 
-    if (!user || (user.role !== 'owner' && user.role !== 'staff')) {
+    if (!user || user.mfa_enrollment_required || (user.role !== 'owner' && user.role !== 'staff')) {
       setNotifData(EMPTY_NOTIFICATION_RESPONSE);
       return;
     }
     loadNotifications(false);
-  }, [user?.id, user?.role, loadNotifications]);
+  }, [user?.id, user?.role, user?.mfa_enrollment_required, loadNotifications]);
+
+  useEffect(() => {
+    if (user?.mfa_enrollment_required) {
+      setMandatoryModalOpen(true);
+    }
+  }, [user?.mfa_enrollment_required]);
 
   const isOwner = user?.role === 'owner';
 
@@ -226,19 +235,72 @@ const MainShell: React.FC = () => {
     return <AuthScreen />;
   }
 
+  if (user.mfa_enrollment_required) {
+    return (
+      <SafeAreaView style={styles.centered}>
+        <View style={{ padding: 24, maxWidth: 380, width: '100%' }}>
+          <Text style={{ color: COLORS.secondary, fontSize: 12, fontWeight: '700', marginBottom: 6 }}>
+            SECURITY ENFORCEMENT
+          </Text>
+          <Text style={{ color: COLORS.text, fontSize: 20, fontWeight: '800', marginBottom: 10 }}>
+            Multi-Factor Authentication Required
+          </Text>
+          <Text style={{ color: '#BDBDBD', fontSize: 14, lineHeight: 20, marginBottom: 18 }}>
+            Your account requires Authenticator App MFA setup and backup recovery confirmation before accessing MyBatchoy.
+          </Text>
+          <TouchableOpacity
+            onPress={() => setMandatoryModalOpen(true)}
+            style={{
+              backgroundColor: COLORS.primary,
+              paddingVertical: 12,
+              borderRadius: 10,
+              alignItems: 'center',
+              marginBottom: 10,
+            }}
+          >
+            <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>Complete MFA Setup</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={logout}
+            style={{
+              borderWidth: 1,
+              borderColor: COLORS.border,
+              paddingVertical: 11,
+              borderRadius: 10,
+              alignItems: 'center',
+            }}
+          >
+            <Text style={{ color: '#BDBDBD', fontWeight: '600' }}>Sign Out ({user.username})</Text>
+          </TouchableOpacity>
+        </View>
+
+        <MfaSetupModal
+          visible={mandatoryModalOpen}
+          mandatory
+          accountLabel={user.username}
+          onClose={() => {}}
+          onCompleted={async () => {
+            setMandatoryModalOpen(false);
+            await refreshProfile();
+          }}
+        />
+      </SafeAreaView>
+    );
+  }
+
+  if (user.role === 'supplier') {
+    return <SupplierPortalScreen />;
+  }
+
   if (user.role !== 'owner' && user.role !== 'staff') {
     const portalTitle =
       user.role === 'system_admin'
         ? 'System Admin Technical Portal'
-        : user.role === 'supplier'
-        ? 'External Supplier Portal'
         : 'Web Portal Required';
     const portalDesc =
       user.role === 'system_admin'
         ? 'Technical administration, security monitoring, backups, and access requests run on the web admin portal. Business inventory modules remain isolated.'
-        : user.role === 'supplier'
-        ? 'Assigned purchase order confirmations, delivery tracking, and supplier profile controls are available via the Supplier Web Portal.'
-        : 'This mobile app is exclusively for Owner and Staff inventory operations. Please use the web portal for your account role.';
+        : 'This mobile app is exclusively for Owner, Staff, and Supplier operations. Please use the web portal for your account role.';
 
     return (
       <SafeAreaView style={styles.centered}>
@@ -321,6 +383,7 @@ const MainShell: React.FC = () => {
         {visitedTabs.dashboard && (
           <View style={[styles.screenPane, activeTab !== 'dashboard' && styles.hiddenPane]}>
             <DashboardScreen
+              isFocused={activeTab === 'dashboard'}
               onNavigateTab={handleSelectTab}
               onQuickTransaction={handleQuickTransaction}
               showWelcomeCard={guide.showWelcomeCard}

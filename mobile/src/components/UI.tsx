@@ -59,24 +59,37 @@ export const SkeletonList: React.FC<{ count?: number; height?: number }> = React
 
 export const StatusBadge: React.FC<{
   status: 'Available' | 'Low Stock' | 'Out of Stock' | string;
-}> = React.memo(({ status }) => {
+  label?: string;
+}> = React.memo(({ status, label }) => {
   let bg = 'rgba(76, 175, 80, 0.16)';
   let border: string = COLORS.success;
   let color: string = COLORS.success;
 
-  if (status === 'Out of Stock' || status === 'Inactive') {
+  const lower = status.toLowerCase();
+  if (
+    lower === 'out of stock' ||
+    lower === 'inactive' ||
+    lower === 'setup required' ||
+    lower === 'rejected' ||
+    lower === 'revoked' ||
+    lower === 'cancelled'
+  ) {
     bg = 'rgba(229, 57, 53, 0.18)';
     border = COLORS.danger;
     color = COLORS.danger;
-  } else if (status === 'Low Stock' || status === 'Warning') {
+  } else if (lower === 'low stock' || lower === 'warning' || lower === 'pending' || lower === 'awaiting_confirmation') {
     bg = 'rgba(255, 193, 7, 0.18)';
     border = COLORS.warning;
     color = COLORS.warning;
+  } else if (lower === 'not enabled' || lower === 'disabled' || lower === 'expired') {
+    bg = 'rgba(189, 189, 189, 0.12)';
+    border = COLORS.border;
+    color = COLORS.textSecondary;
   }
 
   return (
     <View style={[styles.badge, { backgroundColor: bg, borderColor: border }]}>
-      <Text style={[styles.badgeText, { color }]}>{status}</Text>
+      <Text style={[styles.badgeText, { color }]}>{label ?? status}</Text>
     </View>
   );
 });

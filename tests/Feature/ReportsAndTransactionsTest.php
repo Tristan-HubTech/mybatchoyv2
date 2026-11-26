@@ -94,8 +94,11 @@ class ReportsAndTransactionsTest extends TestCase
     {
         $response = $this->actingAs($this->owner)->get(route('owner.backup.index'));
         $response->assertOk();
-        $response->assertSee('System Diagnostics');
-        $response->assertSee('Database Tables Inventory');
+        $response->assertSee('Business Backup &amp; Recovery', false);
+        $response->assertSee('Business Database SQL Backup');
+        $response->assertSee('Recent Backup &amp; Recovery History', false);
+        $response->assertDontSee('System Diagnostics');
+        $response->assertDontSee('Database Tables Inventory');
 
         $this->actingAs($this->owner)
             ->post(route('owner.backup.download'), ['current_password' => 'WrongPassword1!'])
@@ -118,7 +121,7 @@ class ReportsAndTransactionsTest extends TestCase
         ]);
         $this->get(route('owner.backup.index'))
             ->assertOk()
-            ->assertSee('Recent backup exports')
+            ->assertSee('Recent Backup &amp; Recovery History', false)
             ->assertSee('Export generated');
     }
 

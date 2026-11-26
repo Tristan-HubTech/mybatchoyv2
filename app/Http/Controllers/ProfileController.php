@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\AuditLog;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\MfaService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -40,12 +41,13 @@ class ProfileController extends Controller
         return redirect()->route('profile.show')->with('success', 'Profile updated.');
     }
 
-    public function updatePassword(Request $request)
+    public function updatePassword(Request $request, MfaService $mfa)
     {
         $user = $request->user();
         $currentHash = $user->getAuthPassword();
+        $mfaEnabled = $user->hasMfaEnabled();
 
-        $validated = $request->validate([
+        $rules = [
             'current_password' => ['required', 'current_password'],
             'password' => [
                 'required',
@@ -58,16 +60,41 @@ class ProfileController extends Controller
                     }
                 },
             ],
+        ];
+
+        if ($mfaEnabled) {
+            $rules['mfa_code'] = ['required', 'string', 'max:32'];
+        }
+
+        $validated = $request->validate($rules, [
+            'mfa_code.required' => 'Enter your 6-digit Authenticator code or a single-use backup code to change your password.',
         ]);
 
-        DB::transaction(function () use ($user, $validated, $request): void {
+        if ($mfaEnabled) {
+            $mfa->verifyCodeOrBackupCode(
+                $user,
+                $request,
+                (string) $validated['mfa_code'],
+                'password_change',
+                'mfa_code'
+            );
+        }
+
+        DB::transaction(function () use ($user, $validated, $request, $mfaEnabled): void {
             $user->forceFill([
                 'password' => Hash::make($validated['password']),
                 'remember_token' => Str::random(60),
             ])->save();
 
             DB::table('password_resets')->where('email', $user->email)->delete();
-            $this->recordProfileEvent($request, $user, 'profile_password_changed', 'Account password changed by the account owner.');
+            $this->recordProfileEvent(
+                $request,
+                $user,
+                'profile_password_changed',
+                $mfaEnabled
+                    ? 'Account password changed with Authenticator MFA verification.'
+                    : 'Account password changed by the account owner.'
+            );
         });
 
         $request->session()->put('password_hash_' . Auth::getDefaultDriver(), $user->getAuthPassword());

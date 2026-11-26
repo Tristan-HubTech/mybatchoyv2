@@ -7,6 +7,7 @@ use App\Models\AuditLog;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\ActiveSessionManager;
+use App\Services\OwnerMfaService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -29,10 +30,11 @@ class SupplierAccountApiController extends Controller
         ]);
     }
 
-    public function store(Request $request): JsonResponse
+    public function store(Request $request, OwnerMfaService $mfa): JsonResponse
     {
-        $validated = $request->validate([
-            'current_password' => 'required|current_password',
+        $owner = $request->user();
+        $rules = [
+            'current_password' => 'required|string',
             'role' => 'prohibited',
             'role_id' => 'prohibited',
             'supplier_id' => ['required', Rule::exists('suppliers', 'id')->where('is_active', 1)],
@@ -42,7 +44,19 @@ class SupplierAccountApiController extends Controller
             'phone' => 'nullable|string|max:32',
             'password' => ['required', 'string', Password::min(12)->letters()->mixedCase()->numbers()->symbols(), 'confirmed'],
             'is_active' => 'required|boolean',
-        ]);
+        ];
+        if ($owner?->hasMfaEnabled()) {
+            $rules['mfa_code'] = 'required|string|max:32';
+        }
+
+        $validated = $request->validate($rules);
+
+        $mfa->verifySensitiveAccess(
+            $owner,
+            (string) $validated['current_password'],
+            $validated['mfa_code'] ?? null,
+            'supplier_account_management'
+        );
 
         $account = DB::transaction(function () use ($validated, $request): User {
             $role = Role::firstOrCreate(['name' => 'supplier'], ['label' => 'Supplier']);
@@ -112,6 +126,55 @@ class SupplierAccountApiController extends Controller
         return response()->json([
             'message' => 'Supplier account status updated.',
             'supplier_account' => AuthApiController::formatUser($supplierAccount->fresh(['role', 'supplier'])),
+        ]);
+    }
+
+    public function resetPassword(Request $request, User $supplierAccount, ActiveSessionManager $sessions, OwnerMfaService $mfa): JsonResponse
+    {
+        if (!$supplierAccount->isSupplier()) {
+            return response()->json(['message' => 'Target user is not a supplier account.'], 404);
+        }
+
+        $owner = $request->user();
+        $rules = [
+            'current_password' => 'required|string',
+            'password' => ['required', 'string', Password::min(12)->letters()->mixedCase()->numbers()->symbols(), 'confirmed'],
+        ];
+        if ($owner?->hasMfaEnabled()) {
+            $rules['mfa_code'] = 'required|string|max:32';
+        }
+
+        $validated = $request->validate($rules);
+
+        $mfa->verifySensitiveAccess(
+            $owner,
+            (string) $validated['current_password'],
+            $validated['mfa_code'] ?? null,
+            'supplier_account_management'
+        );
+
+        DB::transaction(function () use ($supplierAccount, $validated, $request, $sessions): void {
+            $supplierAccount->forceFill([
+                'password' => Hash::make($validated['password']),
+                'remember_token' => Str::random(60),
+            ])->save();
+
+            DB::table('password_resets')->where('email', $supplierAccount->email)->delete();
+            $sessions->invalidateAllForUser($supplierAccount);
+
+            AuditLog::create([
+                'user_id' => $request->user()->id,
+                'action' => 'supplier_account_password_reset',
+                'model_type' => User::class,
+                'model_id' => $supplierAccount->id,
+                'details' => "Supplier account {$supplierAccount->username} password reset via API.",
+                'ip_address' => $request->ip(),
+                'user_agent' => $request->userAgent(),
+            ]);
+        });
+
+        return response()->json([
+            'message' => "Password reset for supplier account {$supplierAccount->username}.",
         ]);
     }
 }

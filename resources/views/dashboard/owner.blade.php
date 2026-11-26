@@ -538,30 +538,34 @@
         <div class="col-lg-5">
             <div class="row g-3">
                 <div class="col-md-7">
+                    @php
+                        $pendingCounts = $pendingCounts ?? ['adjustments' => 0, 'supplier_pos' => 0, 'confirmed_po_receipts' => 0, 'access_requests' => 0, 'staff_requests' => 0];
+                    @endphp
                     <div class="eb-panel-card h-100">
                         <div class="eb-panel-header">
                             <div class="eb-panel-title">
-                                <svg width="18" height="18" viewBox="0 0 24 24" fill="#FFC107" stroke="#111111" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                                <span>System Status</span>
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#FFC107" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                                <span>Pending Business Actions</span>
                             </div>
                         </div>
-                        <div class="eb-panel-body d-flex align-items-center">
-                            <div class="eb-sys-grid w-100">
-                                <div class="eb-sys-item">
-                                    <div class="eb-sys-check">&#10003;</div>
-                                    <div class="eb-sys-label">Database<br>Connected</div>
-                                </div>
-                                <div class="eb-sys-item">
-                                    <div class="eb-sys-check">&#10003;</div>
-                                    <div class="eb-sys-label">Application<br>Healthy</div>
-                                </div>
-                                <div class="eb-sys-item">
-                                    <div class="eb-sys-clock">&#128337;</div>
-                                    <div class="eb-sys-label">
-                                        Synced<br>
-                                        <span style="color: #BDBDBD; font-size: 0.68rem;">{{ now()->format('M d, H:i') }}</span>
-                                    </div>
-                                </div>
+                        <div class="eb-panel-body">
+                            <div class="d-flex flex-column gap-2 small">
+                                <a href="{{ route('owner.adjustments.index') }}" class="d-flex justify-content-between align-items-center p-2 px-3 rounded-3 text-decoration-none" style="background: #141414; border: 1px solid #2A2A2A;">
+                                    <span class="text-white">Stock Adjustment Requests</span>
+                                    <x-status-badge :variant="$pendingCounts['adjustments'] > 0 ? 'warning' : 'neutral'" :label="$pendingCounts['adjustments'] . ' Pending'" />
+                                </a>
+                                <a href="{{ route('owner.purchases.index') }}" class="d-flex justify-content-between align-items-center p-2 px-3 rounded-3 text-decoration-none" style="background: #141414; border: 1px solid #2A2A2A;">
+                                    <span class="text-white">Supplier POs &amp; Receipts</span>
+                                    <x-status-badge :variant="($pendingCounts['supplier_pos'] + $pendingCounts['confirmed_po_receipts']) > 0 ? 'warning' : 'neutral'" :label="($pendingCounts['supplier_pos'] + $pendingCounts['confirmed_po_receipts']) . ' Open'" />
+                                </a>
+                                <a href="{{ route('owner.staff.index') }}" class="d-flex justify-content-between align-items-center p-2 px-3 rounded-3 text-decoration-none" style="background: #141414; border: 1px solid #2A2A2A;">
+                                    <span class="text-white">Pending Staff Requests</span>
+                                    <x-status-badge :variant="$pendingCounts['staff_requests'] > 0 ? 'warning' : 'neutral'" :label="$pendingCounts['staff_requests'] . ' Pending'" />
+                                </a>
+                                <a href="{{ route('owner.access.index') }}" class="d-flex justify-content-between align-items-center p-2 px-3 rounded-3 text-decoration-none" style="background: #141414; border: 1px solid #2A2A2A;">
+                                    <span class="text-white">Admin Access Authorizations</span>
+                                    <x-status-badge :variant="$pendingCounts['access_requests'] > 0 ? 'danger' : 'neutral'" :label="$pendingCounts['access_requests'] . ' Pending'" />
+                                </a>
                             </div>
                         </div>
                     </div>

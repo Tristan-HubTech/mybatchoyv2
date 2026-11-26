@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
 use App\Models\InventoryItem;
 use App\Models\InventoryTransaction;
+use App\Services\StockNotificationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -103,6 +104,8 @@ class TransactionApiController extends Controller
             return [$tx->load(['inventoryItem.unit', 'user']), $item->fresh(['category', 'unit'])];
         });
 
+        StockNotificationService::clearStockCache();
+
         $formattedQty = self::formatQty((float) $item->current_quantity);
         $unit = $item->unit?->short_name ?: 'units';
 
@@ -162,6 +165,8 @@ class TransactionApiController extends Controller
             return [$tx->load(['inventoryItem.unit', 'user']), $item->fresh(['category', 'unit'])];
         });
 
+        StockNotificationService::clearStockCache();
+
         $formattedQty = self::formatQty((float) $item->current_quantity);
         $unit = $item->unit?->short_name ?: 'units';
 
@@ -212,6 +217,8 @@ class TransactionApiController extends Controller
 
             return [$tx->load(['inventoryItem.unit', 'user']), $item->fresh(['category', 'unit'])];
         });
+
+        StockNotificationService::clearStockCache();
 
         $formattedQty = self::formatQty((float) $item->current_quantity);
         $unit = $item->unit?->short_name ?: 'units';
@@ -271,6 +278,9 @@ class TransactionApiController extends Controller
 
             return [$tx->load(['inventoryItem.unit', 'user']), $item->fresh(['category', 'unit'])];
         });
+
+        StockNotificationService::clearStockCache();
+        StockNotificationService::clearSpoilageCache($request->user()?->id);
 
         $formattedQty = self::formatQty((float) $item->current_quantity);
         $unit = $item->unit?->short_name ?: 'units';

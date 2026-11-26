@@ -6,7 +6,7 @@
 <x-page-header
     section="Inventory"
     breadcrumb="Stock Adjustments"
-    title="Stock Count &amp; Adjustment Approvals"
+    title="Stock Count & Adjustment Approvals"
     subtitle="Approve or reject Staff-submitted shelf count variances and adjustment requests. Approved adjustments update stock and record inventory history.">
     <x-slot:actions>
         <a href="{{ route('owner.transactions.adjustment') }}" class="btn btn-outline-light">Direct Adjustment</a>
@@ -15,7 +15,7 @@
 
 <x-alert-banner />
 
-<x-table-card title="Stock Adjustment &amp; Count Requests">
+<x-table-card title="Stock Adjustment & Count Requests">
     @if ($requests->isEmpty())
         <x-empty-state title="No pending or historical adjustment requests" description="Staff-submitted stock counts and adjustment requests appear here for Owner review." />
     @else

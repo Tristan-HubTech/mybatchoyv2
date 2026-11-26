@@ -24,15 +24,18 @@ import {
 import { COLORS } from '../theme/colors';
 import { BannerMessage, FormField, PrimaryButton } from '../components/UI';
 
-type AuthMode = 'login' | 'forgot' | 'reset';
+type AuthMode = 'login' | 'mfa' | 'forgot' | 'reset';
 
 export const AuthScreen: React.FC = () => {
-  const { login, sessionNotice, clearSessionNotice } = useAuth();
+  const { login, verifyMfaLogin, sessionNotice, clearSessionNotice } = useAuth();
   const [mode, setMode] = useState<AuthMode>('login');
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+
+  const [mfaToken, setMfaToken] = useState('');
+  const [mfaCode, setMfaCode] = useState('');
 
   const [email, setEmail] = useState('');
   const [resetCode, setResetCode] = useState('');
@@ -70,9 +73,31 @@ export const AuthScreen: React.FC = () => {
     setSuccess(null);
     clearSessionNotice();
     try {
-      await login(username, password);
+      const result = await login(username, password);
+      if (result.mfaRequired && result.mfaToken) {
+        setMfaToken(result.mfaToken);
+        setMfaCode('');
+        setMode('mfa');
+      }
     } catch (err: any) {
       setError(err?.message || 'Sign in failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyMfa = async () => {
+    if (!mfaToken || !mfaCode.trim()) {
+      setError('Enter your 6-digit authenticator code or a backup recovery code.');
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      await verifyMfaLogin(mfaToken, mfaCode);
+    } catch (err: any) {
+      setError(err?.message || 'MFA verification failed.');
     } finally {
       setLoading(false);
     }
@@ -282,6 +307,38 @@ export const AuthScreen: React.FC = () => {
                 style={styles.linkButton}
               >
                 <Text style={styles.linkText}>Forgot your password?</Text>
+              </TouchableOpacity>
+            </>
+          )}
+
+          {mode === 'mfa' && (
+            <>
+              <Text style={styles.helperText}>
+                Enter the 6-digit code from your authenticator app or a single-use backup recovery code to complete sign in.
+              </Text>
+              <FormField
+                label="Authenticator or Backup Code"
+                value={mfaCode}
+                onChangeText={setMfaCode}
+                placeholder="123456 or XXXX-XXXX"
+                required
+              />
+              <PrimaryButton
+                title="Verify & Sign In"
+                icon="shield-checkmark-outline"
+                onPress={handleVerifyMfa}
+                loading={loading}
+              />
+              <TouchableOpacity
+                onPress={() => {
+                  setMfaToken('');
+                  setMfaCode('');
+                  setError(null);
+                  setMode('login');
+                }}
+                style={styles.linkButton}
+              >
+                <Text style={styles.linkText}>Back to Sign In</Text>
               </TouchableOpacity>
             </>
           )}

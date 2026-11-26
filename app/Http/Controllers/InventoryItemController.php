@@ -7,6 +7,7 @@ use App\Models\BusinessSetting;
 use App\Models\InventoryCategory;
 use App\Models\InventoryItem;
 use App\Models\Unit;
+use App\Services\StockNotificationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 
@@ -69,6 +70,7 @@ class InventoryItemController extends Controller
         $validated = InventoryItem::validateItemRequest($request);
 
         $item = InventoryItem::create($validated);
+        StockNotificationService::clearStockCache();
 
         AuditLog::create([
             'user_id' => auth()->id(),
@@ -105,6 +107,7 @@ class InventoryItemController extends Controller
         $validated = InventoryItem::validateItemRequest($request, $item);
 
         $item->update($validated);
+        StockNotificationService::clearStockCache();
 
         AuditLog::create([
             'user_id' => auth()->id(),

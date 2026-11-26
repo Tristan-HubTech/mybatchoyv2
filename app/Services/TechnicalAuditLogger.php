@@ -35,8 +35,9 @@ class TechnicalAuditLogger
     public static function scrubSecrets(string $text): string
     {
         $patterns = [
-            '/(password|password_confirmation|current_password|new_password|mfa_secret|token|bearer|secret|app_key|aws_secret_access_key|mail_password|db_password|redis_password|api_key|otp|mfa_code|verification_code|reset_code|recovery_code)\s*[:=]\s*\S+/i' => '$1=[REDACTED]',
-            '/"(password|password_confirmation|current_password|new_password|mfa_secret|token|secret|otp|mfa_code|recovery_code|verification_code|reset_code)"\s*:\s*"[^"]*"/i' => '"$1":"[REDACTED]"',
+            '/(password|password_confirmation|current_password|new_password|mfa_secret|setup_key|mfa_token|token|bearer|secret|app_key|aws_secret_access_key|mail_password|db_password|redis_password|api_key|otp|mfa_code|totp_code|verification_code|reset_code|recovery_code|backup_code)\s*[:=]\s*\S+/i' => '$1=[REDACTED]',
+            '/"(password|password_confirmation|current_password|new_password|mfa_secret|setup_key|mfa_token|token|secret|otp|mfa_code|totp_code|recovery_code|backup_code|verification_code|reset_code)"\s*:\s*"[^"]*"/i' => '"$1":"[REDACTED]"',
+            '/otpauth:\/\/totp\/[^\s"\']+/i' => 'otpauth://totp/[REDACTED]',
             '/Bearer\s+[A-Za-z0-9\-_\.|]+/i' => 'Bearer [REDACTED]',
             '/\b((?:mysql|pgsql|redis|rediss|smtp|smtps):\/\/)[^:\s\/@]+:[^@\s]+@/i' => '$1[REDACTED]@',
             '/((?:verification|reset|security|mfa)\s+code(?:\s+is|\s*[:=]))\s*\d{6}\b/i' => '$1 [REDACTED]',

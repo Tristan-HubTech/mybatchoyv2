@@ -7,6 +7,7 @@ use App\Models\Role;
 use App\Models\Supplier;
 use App\Models\User;
 use App\Services\ActiveSessionManager;
+use App\Services\OwnerMfaService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -29,10 +30,11 @@ class OwnerSupplierAccountController extends Controller
         ]);
     }
 
-    public function store(Request $request)
+    public function store(Request $request, OwnerMfaService $mfa)
     {
-        $validated = $request->validate([
-            'current_password' => 'required|current_password',
+        $owner = $request->user();
+        $rules = [
+            'current_password' => 'required|string',
             'role' => 'prohibited',
             'role_id' => 'prohibited',
             'supplier_id' => ['required', Rule::exists('suppliers', 'id')->where('is_active', 1)],
@@ -42,7 +44,19 @@ class OwnerSupplierAccountController extends Controller
             'phone' => 'nullable|string|max:32',
             'password' => ['required', 'string', Password::min(12)->letters()->mixedCase()->numbers()->symbols(), 'confirmed'],
             'is_active' => 'required|boolean',
-        ]);
+        ];
+        if ($owner?->hasMfaEnabled()) {
+            $rules['mfa_code'] = 'required|string|max:32';
+        }
+
+        $validated = $request->validate($rules);
+
+        $mfa->verifySensitiveAccess(
+            $owner,
+            (string) $validated['current_password'],
+            $validated['mfa_code'] ?? null,
+            'supplier_account_management'
+        );
 
         $account = DB::transaction(function () use ($validated, $request): User {
             $supplierRole = Role::firstOrCreate(['name' => 'supplier'], ['label' => 'Supplier']);
@@ -113,16 +127,29 @@ class OwnerSupplierAccountController extends Controller
             ->with('success', 'Supplier account status updated.');
     }
 
-    public function resetPassword(Request $request, User $supplierAccount, ActiveSessionManager $sessions)
+    public function resetPassword(Request $request, User $supplierAccount, ActiveSessionManager $sessions, OwnerMfaService $mfa)
     {
         if (!$supplierAccount->isSupplier()) {
             abort(403, 'Target user is not a supplier account.');
         }
 
-        $validated = $request->validate([
-            'current_password' => 'required|current_password',
+        $owner = $request->user();
+        $rules = [
+            'current_password' => 'required|string',
             'password' => ['required', 'string', Password::min(12)->letters()->mixedCase()->numbers()->symbols(), 'confirmed'],
-        ]);
+        ];
+        if ($owner?->hasMfaEnabled()) {
+            $rules['mfa_code'] = 'required|string|max:32';
+        }
+
+        $validated = $request->validate($rules);
+
+        $mfa->verifySensitiveAccess(
+            $owner,
+            (string) $validated['current_password'],
+            $validated['mfa_code'] ?? null,
+            'supplier_account_management'
+        );
 
         DB::transaction(function () use ($supplierAccount, $validated, $request, $sessions): void {
             $supplierAccount->forceFill([

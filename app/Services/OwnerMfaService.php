@@ -19,8 +19,10 @@ class OwnerMfaService
 {
     private const CHALLENGE_TTL_MINUTES = 10;
 
-    public function __construct(private readonly TotpService $totp)
-    {
+    public function __construct(
+        private readonly TotpService $totp,
+        private readonly MfaService $mfaService
+    ) {
     }
 
     public function issueEmailChallenge(User $owner, Request $request, string $purpose = 'session_recovery'): void
@@ -33,11 +35,12 @@ class OwnerMfaService
             ]);
         }
 
-        if (!MailTransportGuard::isSafeForOtp()) {
+        $unavailableReason = MailTransportGuard::businessUnavailableReason();
+        if ($unavailableReason !== null) {
             Log::warning('Owner MFA email not sent because the configured mail transport does not support secure live delivery.');
 
             throw ValidationException::withMessages([
-                'mfa_code' => ['Email verification codes are unavailable because production SMTP mail is not configured. Use your Authenticator app or configure SMTP mail settings.'],
+                'mfa_code' => [$unavailableReason],
             ]);
         }
 
@@ -87,10 +90,16 @@ class OwnerMfaService
     }
 
     /**
-     * Verify Owner/Admin current password AND a 6-digit MFA code (Authenticator TOTP or Email OTP).
+     * Verify Owner/Admin current password AND an MFA code (Authenticator TOTP, single-use backup code, or Email OTP).
      */
-    public function verifyPasswordAndMfa(User $owner, string $currentPassword, string $mfaCode, string $purpose = 'session_recovery'): void
-    {
+    public function verifyPasswordAndMfa(
+        User $owner,
+        string $currentPassword,
+        string $mfaCode,
+        string $purpose = 'session_recovery',
+        ?Request $request = null
+    ): void {
+        $request ??= request();
         $rateKey = "owner-mfa-verify:{$owner->id}:{$purpose}";
         if (RateLimiter::tooManyAttempts($rateKey, 5)) {
             $seconds = RateLimiter::availableIn($rateKey);
@@ -106,46 +115,67 @@ class OwnerMfaService
             ]);
         }
 
-        $normalizedCode = preg_replace('/\s+/', '', $mfaCode) ?? '';
-        if (!preg_match('/^\d{6}$/', $normalizedCode)) {
+        $trimmed = trim($mfaCode);
+        $compact = preg_replace('/\s+/', '', $trimmed) ?? '';
+        if ($compact === '') {
             RateLimiter::hit($rateKey, 300);
             throw ValidationException::withMessages([
-                'mfa_code' => ['Enter a valid 6-digit MFA verification code.'],
+                'mfa_code' => ['Enter a valid 6-digit MFA verification code or backup recovery code.'],
             ]);
         }
 
-        if ($owner->mfa_enabled && !empty($owner->mfa_secret) && $this->totp->verifyCode((string) $owner->mfa_secret, $normalizedCode)) {
+        if ($owner->hasMfaEnabled() && preg_match('/^\d{6}$/', $compact)) {
+            $matchedStep = $this->totp->verifyCodeWithStep(
+                (string) $owner->mfa_secret,
+                $compact,
+                1,
+                $owner->mfa_last_totp_step
+            );
+
+            if ($matchedStep !== null) {
+                $owner->forceFill(['mfa_last_totp_step' => $matchedStep])->save();
+                RateLimiter::clear($rateKey);
+
+                return;
+            }
+        }
+
+        if ($owner->hasMfaEnabled() && $this->mfaService->tryConsumeBackupCode($owner, $request, $trimmed, $purpose)) {
             RateLimiter::clear($rateKey);
 
             return;
         }
 
-        $consumedChallenge = DB::transaction(function () use ($owner, $purpose, $normalizedCode): bool {
-            $challenge = OwnerMfaChallenge::where('user_id', $owner->id)
-                ->where('purpose', $purpose)
-                ->whereNull('used_at')
-                ->where('expires_at', '>', now())
-                ->lockForUpdate()
-                ->latest('id')
-                ->first();
+        if (preg_match('/^\d{6}$/', $compact)) {
+            $consumedChallenge = DB::transaction(function () use ($owner, $purpose, $compact): bool {
+                $challenge = OwnerMfaChallenge::where('user_id', $owner->id)
+                    ->where('purpose', $purpose)
+                    ->whereNull('used_at')
+                    ->where('expires_at', '>', now())
+                    ->lockForUpdate()
+                    ->latest('id')
+                    ->first();
 
-            if (!$challenge || !Hash::check($normalizedCode, $challenge->code_hash)) {
-                return false;
+                if (!$challenge || !Hash::check($compact, $challenge->code_hash)) {
+                    return false;
+                }
+
+                $challenge->forceFill(['used_at' => now()])->save();
+
+                return true;
+            });
+
+            if ($consumedChallenge) {
+                RateLimiter::clear($rateKey);
+
+                return;
             }
-
-            $challenge->forceFill(['used_at' => now()])->save();
-
-            return true;
-        });
-
-        if (!$consumedChallenge) {
-            RateLimiter::hit($rateKey, 300);
-            throw ValidationException::withMessages([
-                'mfa_code' => ['The 6-digit MFA code is invalid or expired. Request a new email security code or enter your Authenticator code.'],
-            ]);
         }
 
-        RateLimiter::clear($rateKey);
+        RateLimiter::hit($rateKey, 300);
+        throw ValidationException::withMessages([
+            'mfa_code' => ['The MFA verification code or backup code is invalid or expired. Request a new email security code or enter your Authenticator code.'],
+        ]);
     }
 
     /**
@@ -157,7 +187,7 @@ class OwnerMfaService
         ?string $mfaCode = null,
         string $purpose = 'staff_access_management'
     ): void {
-        if ($owner->mfa_enabled && !empty($owner->mfa_secret)) {
+        if ($owner->hasMfaEnabled()) {
             $this->verifyPasswordAndMfa($owner, $currentPassword, (string) $mfaCode, $purpose);
 
             return;

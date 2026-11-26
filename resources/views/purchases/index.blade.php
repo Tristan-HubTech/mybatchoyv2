@@ -138,13 +138,16 @@
                                     @if ($purchase->invoice_number)
                                         <div class="small muted mt-1 font-monospace">Inv: {{ $purchase->invoice_number }}</div>
                                     @endif
+                                    @if ($purchase->delivery_notes)
+                                        <div class="small {{ $poStatus === 'rejected' ? 'text-danger' : 'muted' }} mt-1">{{ Str::limit($purchase->delivery_notes, 60) }}</div>
+                                    @endif
                                 </td>
                                 <td class="small text-white" data-label="Recorded By">{{ $purchase->creator?->name ?? 'System' }}</td>
                                 <td class="text-end eb-cell-actions">
                                     @if (!$purchase->received_in_inventory && $poStatus === 'confirmed')
-                                        <form method="POST" action="{{ route('owner.purchases.receive', $purchase) }}" class="d-inline">
+                                        <form method="POST" action="{{ route('owner.purchases.receive', $purchase) }}" class="d-inline" data-safe-submit>
                                             @csrf
-                                            <button type="submit" class="btn btn-sm btn-success me-1">Mark Received</button>
+                                            <button type="submit" class="btn btn-sm btn-success me-1" data-loading-label="Receiving...">Mark Received</button>
                                         </form>
                                     @endif
                                     <button type="button"
@@ -157,6 +160,9 @@
                                         data-creator="{{ $purchase->creator?->name ?? 'System' }}"
                                         data-total="&#8369;{{ number_format((float) $purchase->total_amount, 2) }}"
                                         data-notes="{{ $purchase->notes ?: 'No notes recorded.' }}"
+                                        data-fulfillment="{{ ucfirst($poStatus) . ' / ' . ucfirst(str_replace('_', ' ', $deliveryStatus)) }}"
+                                        data-invoice="{{ $purchase->invoice_number ?: '—' }}"
+                                        data-delivery-notes="{{ $purchase->delivery_notes ?: 'No supplier delivery or rejection notes.' }}"
                                         data-items='@json($lineItemsPayload)'>
                                         View Items
                                     </button>
@@ -204,9 +210,13 @@
                         <div style="color: #BDBDBD;">Recorded By</div>
                         <div class="fw-semibold text-white" id="poDetailCreator">-</div>
                     </div>
-                    <div class="col-12">
+                    <div class="col-md-6">
                         <div style="color: #BDBDBD;">Receipt / Payment Notes</div>
                         <div class="p-2 rounded mt-1 text-white" style="background: #141414; border: 1px solid #2A2A2A;" id="poDetailNotes">-</div>
+                    </div>
+                    <div class="col-md-6">
+                        <div style="color: #BDBDBD;">Supplier Status &amp; Delivery / Rejection Notes (<span id="poDetailFulfillment">-</span> &middot; Inv: <span class="font-monospace" id="poDetailInvoice">-</span>)</div>
+                        <div class="p-2 rounded mt-1 text-white" style="background: #141414; border: 1px solid #2A2A2A;" id="poDetailDeliveryNotes">-</div>
                     </div>
                 </div>
 
@@ -262,6 +272,9 @@ document.addEventListener('DOMContentLoaded', function () {
             document.getElementById('poDetailDate').textContent = btn.dataset.date || '—';
             document.getElementById('poDetailCreator').textContent = btn.dataset.creator || 'System';
             document.getElementById('poDetailNotes').textContent = btn.dataset.notes || '—';
+            document.getElementById('poDetailFulfillment').textContent = btn.dataset.fulfillment || '—';
+            document.getElementById('poDetailInvoice').textContent = btn.dataset.invoice || '—';
+            document.getElementById('poDetailDeliveryNotes').textContent = btn.dataset.deliveryNotes || 'No supplier delivery or rejection notes.';
             document.getElementById('poDetailTotal').textContent = btn.dataset.total || '₱0.00';
 
             const tbody = document.getElementById('poDetailItemsBody');

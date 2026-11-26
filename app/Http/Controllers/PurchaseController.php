@@ -8,6 +8,7 @@ use App\Models\InventoryTransaction;
 use App\Models\Purchase;
 use App\Models\PurchaseItem;
 use App\Models\Supplier;
+use App\Services\StockNotificationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -159,6 +160,8 @@ class PurchaseController extends Controller
             ]);
         });
 
+        StockNotificationService::clearStockCache();
+
         return redirect()->route('owner.purchases.index')->with(
             'success',
             $fulfillmentMode === 'supplier_po'
@@ -221,6 +224,8 @@ class PurchaseController extends Controller
                 'user_agent' => $request->userAgent(),
             ]);
         });
+
+        StockNotificationService::clearStockCache();
 
         return redirect()->route('owner.purchases.index')
             ->with('success', "Purchase Order {$purchase->purchase_number} marked received and stock updated.");

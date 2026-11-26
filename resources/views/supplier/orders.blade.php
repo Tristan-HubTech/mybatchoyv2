@@ -61,6 +61,9 @@
                                         </li>
                                     @endforeach
                                 </ul>
+                                @if ($order->notes)
+                                    <div class="small muted mt-1">Store note: {{ $order->notes }}</div>
+                                @endif
                             </td>
                             <td class="text-end fw-bold text-white" data-label="Total">&#8369;{{ number_format((float) $order->total_amount, 2) }}</td>
                             <td data-label="Status">
@@ -69,22 +72,38 @@
                                 @if ($order->invoice_number)
                                     <div class="small font-monospace text-white">Inv: {{ $order->invoice_number }}</div>
                                 @endif
+                                @if ($order->delivery_notes)
+                                    <div class="small muted">Note: {{ $order->delivery_notes }}</div>
+                                @endif
                             </td>
                             <td class="text-end eb-cell-actions">
                                 @if ($order->supplier_status === 'pending')
                                     <div class="d-flex flex-column gap-2 align-items-end">
-                                        <form method="POST" action="{{ route('supplier.orders.confirm', $order) }}">
+                                        <form method="POST"
+                                              action="{{ route('supplier.orders.confirm', $order) }}"
+                                              data-safe-submit
+                                              data-confirm-title="Confirm Purchase Order?"
+                                              data-confirm-message="Confirm that you can supply PO {{ $order->purchase_number }} and begin preparation?"
+                                              data-confirm-button="Yes, Confirm PO"
+                                              data-confirm-variant="btn-success">
                                             @csrf
-                                            <button type="submit" class="btn btn-sm btn-success">Confirm PO</button>
+                                            <button type="submit" class="btn btn-sm btn-success" data-loading-label="Confirming...">Confirm PO</button>
                                         </form>
-                                        <form method="POST" action="{{ route('supplier.orders.reject', $order) }}" class="d-inline-flex gap-1">
+                                        <form method="POST"
+                                              action="{{ route('supplier.orders.reject', $order) }}"
+                                              class="d-inline-flex gap-1"
+                                              data-safe-submit
+                                              data-confirm-title="Reject Purchase Order?"
+                                              data-confirm-message="Reject PO {{ $order->purchase_number }}? The store Owner will see your rejection reason."
+                                              data-confirm-button="Yes, Reject PO"
+                                              data-confirm-variant="btn-danger">
                                             @csrf
                                             <input type="text" name="delivery_notes" class="form-control form-control-sm" style="width: 150px;" placeholder="Rejection reason" required>
-                                            <button type="submit" class="btn btn-sm btn-outline-danger">Reject</button>
+                                            <button type="submit" class="btn btn-sm btn-outline-danger" data-loading-label="Rejecting...">Reject</button>
                                         </form>
                                     </div>
                                 @elseif ($order->supplier_status === 'confirmed')
-                                    <form method="POST" action="{{ route('supplier.orders.delivery', $order) }}" class="d-flex flex-wrap gap-1 justify-content-end align-items-center">
+                                    <form method="POST" action="{{ route('supplier.orders.delivery', $order) }}" class="d-flex flex-wrap gap-1 justify-content-end align-items-center" data-safe-submit>
                                         @csrf
                                         @method('PATCH')
                                         <select name="delivery_status" class="form-select form-select-sm" style="width: 130px;">
@@ -94,7 +113,7 @@
                                         </select>
                                         <input type="text" name="invoice_number" class="form-control form-control-sm" style="width: 120px;" value="{{ $order->invoice_number }}" placeholder="Invoice #">
                                         <input type="text" name="delivery_notes" class="form-control form-control-sm" style="width: 140px;" value="{{ $order->delivery_notes }}" placeholder="Delivery notes">
-                                        <button type="submit" class="btn btn-sm btn-warning text-dark fw-semibold">Update</button>
+                                        <button type="submit" class="btn btn-sm btn-warning text-dark fw-semibold" data-loading-label="Updating...">Update</button>
                                     </form>
                                 @else
                                     <span class="small muted">Closed</span>

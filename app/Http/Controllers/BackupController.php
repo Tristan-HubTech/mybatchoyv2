@@ -4,10 +4,14 @@ namespace App\Http\Controllers;
 
 use App\Models\AuditLog;
 use App\Models\TechnicalAuditLog;
+use App\Services\BackupRestoreService;
+use App\Services\OwnerMfaService;
 use App\Services\TechnicalAuditLogger;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class BackupController extends Controller
@@ -41,50 +45,58 @@ class BackupController extends Controller
         $driver = DB::connection()->getDriverName();
         $dbName = DB::connection()->getDatabaseName();
         $isSysAdmin = Auth::user()?->isSystemAdmin() ?? false;
+        $dbConnected = (bool) DB::select('SELECT 1');
 
-        if ($driver === 'sqlite') {
-            $rawTables = DB::select("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
-            $tables = array_map(function ($t) {
-                $count = DB::table($t->name)->count();
-                return (object) [
-                    'name' => $t->name,
-                    'rows' => $count,
-                    'size' => $count * 128,
-                ];
-            }, $rawTables);
-        } else {
-            $tables = DB::select("
-                SELECT table_name as `name`, table_rows as `rows`, (data_length + index_length) as `size`
-                FROM information_schema.tables
-                WHERE table_schema = ?
-                ORDER BY table_name ASC
-            ", [$dbName]);
-        }
-
-        $totalRows = array_sum(array_column($tables, 'rows'));
-        $totalBytes = array_sum(array_column($tables, 'size'));
-
+        $tables = [];
         $systemInfo = [
-            'php_version' => PHP_VERSION,
-            'laravel_version' => app()->version(),
-            'database' => strtoupper($driver),
-            'tables_count' => count($tables),
-            'total_rows' => $totalRows,
-            'total_size_kb' => round($totalBytes / 1024, 2),
-            'environment' => config('app.env'),
-            'server_time' => now()->toDateTimeString(),
-            'database_status' => DB::select('SELECT 1') ? 'Connected' : 'Unavailable',
+            'database_status' => $dbConnected ? 'Connected' : 'Unavailable',
         ];
+
+        if ($isSysAdmin) {
+            if ($driver === 'sqlite') {
+                $rawTables = DB::select("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
+                $tables = array_map(function ($t) {
+                    $count = DB::table($t->name)->count();
+                    return (object) [
+                        'name' => $t->name,
+                        'rows' => $count,
+                        'size' => $count * 128,
+                    ];
+                }, $rawTables);
+            } else {
+                $tables = DB::select("
+                    SELECT table_name as `name`, table_rows as `rows`, (data_length + index_length) as `size`
+                    FROM information_schema.tables
+                    WHERE table_schema = ?
+                    ORDER BY table_name ASC
+                ", [$dbName]);
+            }
+
+            $totalRows = array_sum(array_column($tables, 'rows'));
+            $totalBytes = array_sum(array_column($tables, 'size'));
+
+            $systemInfo = [
+                'php_version' => PHP_VERSION,
+                'laravel_version' => app()->version(),
+                'database' => strtoupper($driver),
+                'tables_count' => count($tables),
+                'total_rows' => $totalRows,
+                'total_size_kb' => round($totalBytes / 1024, 2),
+                'environment' => config('app.env'),
+                'server_time' => now()->toDateTimeString(),
+                'database_status' => $dbConnected ? 'Connected' : 'Unavailable',
+            ];
+        }
 
         $backupHistory = $isSysAdmin
             ? TechnicalAuditLog::with('user')
                 ->where('category', 'backup')
-                ->where('action', 'database_backup_downloaded')
+                ->whereIn('action', ['database_backup_downloaded', 'database_backup_restored'])
                 ->latest()
                 ->limit(10)
                 ->get()
             : AuditLog::with('user')
-                ->where('action', 'database_backup_downloaded')
+                ->whereIn('action', ['database_backup_downloaded', 'database_backup_restored'])
                 ->whereHas('user.role', fn ($q) => $q->where('name', '!=', 'system_admin'))
                 ->latest()
                 ->limit(10)
@@ -93,7 +105,7 @@ class BackupController extends Controller
         return view('backup.index', compact('tables', 'systemInfo', 'backupHistory'));
     }
 
-    public function downloadBackup(Request $request): StreamedResponse
+    public function downloadBackup(Request $request, BackupRestoreService $restoreService): StreamedResponse
     {
         $request->validate([
             'current_password' => 'required|current_password',
@@ -104,10 +116,13 @@ class BackupController extends Controller
         $user = $request->user();
         $userId = $user?->id;
         $isSysAdmin = $user?->isSystemAdmin() ?? false;
-        $scopePrefix = $isSysAdmin ? 'technical' : 'business';
+        $scopePrefix = $isSysAdmin ? BackupRestoreService::SCOPE_TECHNICAL : BackupRestoreService::SCOPE_BUSINESS;
         $fileName = "mybatchoy_{$scopePrefix}_backup_" . now()->format('Y-m-d_His') . '.sql';
         $ipAddress = $request->ip();
         $userAgent = $request->userAgent();
+
+        $rawSql = $this->buildRawBackupSql($dbName, $driver, $isSysAdmin, $scopePrefix);
+        $signed = $restoreService->signBackupSql($rawSql, $scopePrefix);
 
         if ($isSysAdmin) {
             TechnicalAuditLogger::record(
@@ -115,22 +130,93 @@ class BackupController extends Controller
                 $userId,
                 'backup',
                 'database_backup_downloaded',
-                'Technical infrastructure SQL backup exported (credentials, tokens, sessions, and business rows excluded).'
+                'Technical infrastructure SQL backup exported and HMAC-signed (credentials, tokens, sessions, and business rows excluded).'
             );
         } else {
             AuditLog::create([
                 'user_id' => $userId,
                 'action' => 'database_backup_downloaded',
-                'details' => 'Business database backup SQL export generated and downloaded.',
+                'details' => 'Business database backup SQL export generated and HMAC-signed.',
                 'ip_address' => $ipAddress,
                 'user_agent' => $userAgent,
             ]);
         }
 
-        return response()->streamDownload(function () use ($dbName, $driver, $isSysAdmin) {
-            $handle = fopen('php://output', 'w');
+        return response()->streamDownload(function () use ($signed) {
+            echo $signed['sql'];
+        }, $fileName, [
+            'Content-Type' => 'application/sql',
+            'Content-Disposition' => 'attachment; filename="' . $fileName . '"',
+            'Cache-Control' => 'no-store, no-cache, must-revalidate, max-age=0',
+            'X-Backup-Checksum' => $signed['checksum'],
+            'X-Backup-Signature' => $signed['signature'],
+        ]);
+    }
 
+    public function restoreBackup(
+        Request $request,
+        BackupRestoreService $restoreService,
+        OwnerMfaService $mfa
+    ): RedirectResponse {
+        $user = $request->user();
+        abort_unless($user && $user->isOwner(), 403, 'Only authorized Owner accounts can restore business backups.');
+
+        $rules = [
+            'current_password' => 'required|string',
+            'backup_file' => 'required|file|max:10240',
+            'confirm_restore' => 'required|accepted',
+        ];
+        if ($user->hasMfaEnabled()) {
+            $rules['mfa_code'] = 'required|string|max:32';
+        }
+
+        $validated = $request->validate($rules, [
+            'confirm_restore.accepted' => 'Confirm that you want to replace current business records with this signed backup.',
+        ]);
+
+        $mfa->verifySensitiveAccess(
+            $user,
+            (string) $validated['current_password'],
+            $validated['mfa_code'] ?? null,
+            'backup_restore'
+        );
+
+        $file = $request->file('backup_file');
+        $extension = strtolower((string) $file?->getClientOriginalExtension());
+        $mime = strtolower((string) $file?->getMimeType());
+        $allowedMimes = ['text/plain', 'text/sql', 'text/x-sql', 'application/sql', 'application/x-sql', 'application/octet-stream'];
+
+        if ($extension !== 'sql' || !in_array($mime, $allowedMimes, true)) {
+            throw ValidationException::withMessages([
+                'backup_file' => ['Only signed .sql backup text files exported by MyBatchoy are allowed.'],
+            ]);
+        }
+
+        $rawSql = (string) file_get_contents($file->getRealPath());
+        $result = $restoreService->restoreBusinessBackup($rawSql, $user, $request);
+
+        return redirect()
+            ->route('owner.backup.index')
+            ->with(
+                'success',
+                sprintf(
+                    'Signed business backup verified and restored (%d tables, SHA-256 %s...). Other active sessions were cleared.',
+                    count($result['tables_restored']),
+                    substr($result['checksum'], 0, 12)
+                )
+            );
+    }
+
+    private function buildRawBackupSql(string $dbName, string $driver, bool $isSysAdmin, string $scopePrefix): string
+    {
+        $handle = fopen('php://temp', 'w+b');
+        if ($handle === false) {
+            throw new \RuntimeException('Unable to open temporary buffer for backup export.');
+        }
+
+        try {
             fwrite($handle, "-- MyBatchoy Database Backup\n");
+            fwrite($handle, BackupRestoreService::SCOPE_HEADER_PREFIX . $scopePrefix . "\n");
             fwrite($handle, '-- Scope: ' . ($isSysAdmin
                 ? 'Technical Schema & Metadata Only (Credentials, Tokens, Sessions, and Business Data Excluded)'
                 : 'Business Operations Backup (Ephemeral Session & Token Tables Excluded)') . "\n");
@@ -201,11 +287,12 @@ class BackupController extends Controller
             } else {
                 fwrite($handle, "SET FOREIGN_KEY_CHECKS=1;\n");
             }
+
+            rewind($handle);
+            return (string) stream_get_contents($handle);
+        } finally {
             fclose($handle);
-        }, $fileName, [
-            'Content-Type' => 'application/sql',
-            'Content-Disposition' => 'attachment; filename="' . $fileName . '"',
-        ]);
+        }
     }
 
     private function shouldExportTableRows(string $table, bool $isSysAdmin): bool

@@ -61,6 +61,31 @@ class EnsureAccountIsActive
             ]);
         }
 
+        if ($user && $user->requiresMfaEnrollment() && !$this->isExemptFromMfaEnrollmentGate($request)) {
+            if ($request->expectsJson() || $request->is('api/*')) {
+                return response()->json([
+                    'message' => 'Multi-factor authentication setup is required before accessing this resource.',
+                    'mfa_enrollment_required' => true,
+                ], 403);
+            }
+
+            return redirect()
+                ->route('profile.show', ['setup_mfa' => 1])
+                ->with('warning', 'Multi-factor authentication setup is required before accessing the portal.');
+        }
+
         return $next($request);
+    }
+
+    private function isExemptFromMfaEnrollmentGate(Request $request): bool
+    {
+        return $request->is(
+            'logout',
+            'profile',
+            'profile/mfa/*',
+            'api/v1/auth/me',
+            'api/v1/auth/logout',
+            'api/v1/profile/mfa/*'
+        );
     }
 }

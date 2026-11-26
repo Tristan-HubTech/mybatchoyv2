@@ -9,11 +9,18 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useAuth } from '../context/AuthContext';
 import { apiRequest, generateIdempotencyKey } from '../services/api';
 import { COLORS } from '../theme/colors';
-import { InventoryItemModel, PurchaseModel, SupplierModel } from '../types/models';
+import {
+  InventoryItemModel,
+  PurchaseModel,
+  SupplierModel,
+  UserProfile,
+} from '../types/models';
 import {
   BannerMessage,
+  ConfirmModal,
   EmptyState,
   FilterChips,
   FormField,
@@ -21,10 +28,11 @@ import {
   ScreenHeader,
   SearchBar,
   SkeletonList,
+  StatusBadge,
 } from '../components/UI';
 
 export interface PurchasesLaunchRequest {
-  tab: 'purchases' | 'new_purchase' | 'suppliers';
+  tab: 'purchases' | 'new_purchase' | 'suppliers' | 'accounts';
   nonce: number;
 }
 
@@ -32,6 +40,7 @@ const SUB_TABS = [
   { key: 'purchases', label: 'Supply Orders' },
   { key: 'new_purchase', label: '+ New Supply Order' },
   { key: 'suppliers', label: 'Manage Suppliers' },
+  { key: 'accounts', label: 'Supplier Accounts' },
 ];
 
 interface DraftLineItem {
@@ -43,7 +52,10 @@ interface DraftLineItem {
 export const PurchasesSuppliersScreen: React.FC<{
   launchRequest?: PurchasesLaunchRequest | null;
 }> = ({ launchRequest }) => {
-  const [tab, setTab] = useState<'purchases' | 'new_purchase' | 'suppliers'>('purchases');
+  const { user } = useAuth();
+  const [tab, setTab] = useState<'purchases' | 'new_purchase' | 'suppliers' | 'accounts'>(
+    'purchases'
+  );
 
   useEffect(() => {
     if (!launchRequest) return;
@@ -53,6 +65,7 @@ export const PurchasesSuppliersScreen: React.FC<{
 
   const [purchases, setPurchases] = useState<PurchaseModel[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierModel[]>([]);
+  const [supplierAccounts, setSupplierAccounts] = useState<UserProfile[]>([]);
   const [items, setItems] = useState<InventoryItemModel[]>([]);
 
   const [supplierFilter, setSupplierFilter] = useState<string>('all');
@@ -65,10 +78,14 @@ export const PurchasesSuppliersScreen: React.FC<{
 
   // Purchase form state
   const [poSupplierId, setPoSupplierId] = useState<number | null>(null);
+  const [poFulfillmentMode, setPoFulfillmentMode] = useState<'direct_received' | 'supplier_po'>(
+    'direct_received'
+  );
   const [poDate, setPoDate] = useState(new Date().toISOString().slice(0, 10));
   const [poNotes, setPoNotes] = useState('');
   const [poLines, setPoLines] = useState<DraftLineItem[]>([]);
   const [poSubmitting, setPoSubmitting] = useState(false);
+  const [receiveTarget, setReceiveTarget] = useState<PurchaseModel | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState(generateIdempotencyKey());
 
   // Supplier modal & detail state
@@ -83,6 +100,26 @@ export const PurchasesSuppliersScreen: React.FC<{
   const [supAddress, setSupAddress] = useState('');
   const [supNotes, setSupNotes] = useState('');
 
+  // Supplier portal account creation / management state
+  const [accountFormVisible, setAccountFormVisible] = useState(false);
+  const [acctSupplierId, setAcctSupplierId] = useState<number>(0);
+  const [acctName, setAcctName] = useState('');
+  const [acctUsername, setAcctUsername] = useState('');
+  const [acctEmail, setAcctEmail] = useState('');
+  const [acctPhone, setAcctPhone] = useState('');
+  const [acctPassword, setAcctPassword] = useState('');
+  const [acctPasswordConfirm, setAcctPasswordConfirm] = useState('');
+  const [acctOwnerPassword, setAcctOwnerPassword] = useState('');
+  const [acctMfaCode, setAcctMfaCode] = useState('');
+  const [acctActive, setAcctActive] = useState(true);
+
+  const [acctStatusTarget, setAcctStatusTarget] = useState<UserProfile | null>(null);
+  const [acctResetTarget, setAcctResetTarget] = useState<UserProfile | null>(null);
+  const [acctNewPass, setAcctNewPass] = useState('');
+  const [acctNewPassConfirm, setAcctNewPassConfirm] = useState('');
+  const [acctResetOwnerPass, setAcctResetOwnerPass] = useState('');
+  const [acctResetMfa, setAcctResetMfa] = useState('');
+
   const loadAll = useCallback(
     async (isRefresh = false) => {
       if (isRefresh) setRefreshing(true);
@@ -90,7 +127,7 @@ export const PurchasesSuppliersScreen: React.FC<{
       setError(null);
 
       try {
-        const [poRes, supRes] = await Promise.all([
+        const [poRes, supRes, acctRes] = await Promise.all([
           apiRequest<{
             purchases: PurchaseModel[];
             items: InventoryItemModel[];
@@ -102,10 +139,12 @@ export const PurchasesSuppliersScreen: React.FC<{
           apiRequest<{ suppliers: SupplierModel[] }>('/suppliers', {
             params: { search: supplierSearch.trim() || undefined },
           }),
+          apiRequest<{ supplier_accounts: UserProfile[] }>('/supplier-accounts'),
         ]);
         setPurchases(poRes.purchases);
         setItems(poRes.items);
         setSuppliers(supRes.suppliers);
+        setSupplierAccounts(acctRes.supplier_accounts || []);
 
         if (poLines.length === 0 && poRes.items.length > 0) {
           setPoLines([
@@ -116,6 +155,9 @@ export const PurchasesSuppliersScreen: React.FC<{
             },
           ]);
         }
+        if (!acctSupplierId && supRes.suppliers.length > 0) {
+          setAcctSupplierId(supRes.suppliers[0].id);
+        }
       } catch (err: any) {
         setError(err?.message || 'Failed to load purchasing & supplier data.');
       } finally {
@@ -123,7 +165,7 @@ export const PurchasesSuppliersScreen: React.FC<{
         setRefreshing(false);
       }
     },
-    [supplierFilter, supplierSearch, poLines.length]
+    [supplierFilter, supplierSearch, poLines.length, acctSupplierId]
   );
 
   useEffect(() => {
@@ -158,6 +200,11 @@ export const PurchasesSuppliersScreen: React.FC<{
       return;
     }
 
+    if (poFulfillmentMode === 'supplier_po' && !poSupplierId) {
+      setError('Select a supplier when sending a Purchase Order to the Supplier Portal.');
+      return;
+    }
+
     for (const line of poLines) {
       if (!line.inventory_item_id || Number(line.quantity) <= 0 || Number(line.unit_cost) < 0) {
         setError('Each item must have a quantity greater than 0 and a valid unit cost.');
@@ -173,6 +220,7 @@ export const PurchasesSuppliersScreen: React.FC<{
         idempotencyKey,
         body: {
           supplier_id: poSupplierId,
+          fulfillment_mode: poFulfillmentMode,
           purchase_date: poDate.trim(),
           notes: poNotes.trim() || null,
           items: poLines.map((l) => ({
@@ -189,6 +237,146 @@ export const PurchasesSuppliersScreen: React.FC<{
       await loadAll(true);
     } catch (err: any) {
       setError(err?.message || 'Unable to record purchase.');
+    } finally {
+      setPoSubmitting(false);
+    }
+  };
+
+  const handleMarkReceived = async () => {
+    if (!receiveTarget) return;
+    setPoSubmitting(true);
+    setError(null);
+    try {
+      const res = await apiRequest<{ message: string }>(`/purchases/${receiveTarget.id}/receive`, {
+        method: 'POST',
+        idempotencyKey: generateIdempotencyKey(),
+      });
+      setSuccess(res.message);
+      setReceiveTarget(null);
+      await loadAll(true);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to mark Purchase Order received.');
+    } finally {
+      setPoSubmitting(false);
+    }
+  };
+
+  const handleCreateSupplierAccount = async () => {
+    if (
+      !acctSupplierId ||
+      !acctName.trim() ||
+      !acctUsername.trim() ||
+      !acctEmail.trim() ||
+      acctPassword.length < 12 ||
+      acctPassword !== acctPasswordConfirm ||
+      !acctOwnerPassword ||
+      (user?.mfa_enabled && !acctMfaCode.trim())
+    ) {
+      setError(
+        'Fill supplier, name, username, email, matching 12+ character password, Owner password, and MFA code (if enabled).'
+      );
+      return;
+    }
+
+    setPoSubmitting(true);
+    setError(null);
+    try {
+      const res = await apiRequest<{ message: string }>('/supplier-accounts', {
+        method: 'POST',
+        idempotencyKey,
+        body: {
+          supplier_id: acctSupplierId,
+          name: acctName.trim(),
+          username: acctUsername.trim(),
+          email: acctEmail.trim(),
+          phone: acctPhone.trim() || null,
+          password: acctPassword,
+          password_confirmation: acctPasswordConfirm,
+          is_active: acctActive,
+          current_password: acctOwnerPassword,
+          mfa_code: acctMfaCode.trim() || undefined,
+        },
+      });
+      setSuccess(res.message);
+      setAccountFormVisible(false);
+      setAcctName('');
+      setAcctUsername('');
+      setAcctEmail('');
+      setAcctPhone('');
+      setAcctPassword('');
+      setAcctPasswordConfirm('');
+      setAcctOwnerPassword('');
+      setAcctMfaCode('');
+      setIdempotencyKey(generateIdempotencyKey());
+      await loadAll(true);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to create supplier account.');
+    } finally {
+      setPoSubmitting(false);
+    }
+  };
+
+  const handleToggleAccountStatus = async () => {
+    if (!acctStatusTarget) return;
+    setPoSubmitting(true);
+    setError(null);
+    try {
+      const res = await apiRequest<{ message: string }>(
+        `/supplier-accounts/${acctStatusTarget.id}/status`,
+        {
+          method: 'PATCH',
+          idempotencyKey: generateIdempotencyKey(),
+          body: { is_active: !acctStatusTarget.is_active },
+        }
+      );
+      setSuccess(res.message);
+      setAcctStatusTarget(null);
+      await loadAll(true);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to update supplier account status.');
+    } finally {
+      setPoSubmitting(false);
+    }
+  };
+
+  const handleResetAccountPassword = async () => {
+    if (!acctResetTarget) return;
+    if (
+      acctNewPass.length < 12 ||
+      acctNewPass !== acctNewPassConfirm ||
+      !acctResetOwnerPass ||
+      (user?.mfa_enabled && !acctResetMfa.trim())
+    ) {
+      setError(
+        'Enter matching 12+ character password, Owner password, and MFA code (if enabled).'
+      );
+      return;
+    }
+    setPoSubmitting(true);
+    setError(null);
+    try {
+      const res = await apiRequest<{ message: string }>(
+        `/supplier-accounts/${acctResetTarget.id}/password`,
+        {
+          method: 'PUT',
+          idempotencyKey: generateIdempotencyKey(),
+          body: {
+            password: acctNewPass,
+            password_confirmation: acctNewPassConfirm,
+            current_password: acctResetOwnerPass,
+            mfa_code: acctResetMfa.trim() || undefined,
+          },
+        }
+      );
+      setSuccess(res.message);
+      setAcctResetTarget(null);
+      setAcctNewPass('');
+      setAcctNewPassConfirm('');
+      setAcctResetOwnerPass('');
+      setAcctResetMfa('');
+      await loadAll(true);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to reset supplier password.');
     } finally {
       setPoSubmitting(false);
     }
@@ -311,32 +499,81 @@ export const PurchasesSuppliersScreen: React.FC<{
                 subtitle="Record a supply order to add delivered items and track costs automatically."
               />
             ) : (
-              purchases.map((po) => (
-                <View key={po.id} style={styles.card}>
-                  <View style={styles.cardTop}>
-                    <View>
-                      <Text style={styles.cardTitle}>{po.purchase_number}</Text>
-                      <Text style={styles.cardSub}>
-                        {po.supplier_name} • {po.purchase_date}
-                      </Text>
-                    </View>
-                    <Text style={styles.totalAmount}>
-                      ₱{po.total_amount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
-                    </Text>
-                  </View>
-                  {po.items && po.items.length > 0 && (
-                    <View style={styles.linesBox}>
-                      {po.items.map((line) => (
-                        <Text key={line.id} style={styles.lineText}>
-                          • {line.item_name}: +{line.quantity} {line.unit_short_name} @ ₱
-                          {line.unit_cost.toFixed(2)} = ₱{line.total_cost.toFixed(2)}
+              purchases.map((po) => {
+                const statusBadge = po.received_in_inventory
+                  ? 'Available'
+                  : po.supplier_status === 'rejected'
+                    ? 'Rejected'
+                    : po.supplier_status === 'confirmed'
+                      ? 'Warning'
+                      : 'Low Stock';
+                const statusText = po.received_in_inventory
+                  ? 'Received'
+                  : po.supplier_status === 'rejected'
+                    ? 'Rejected'
+                    : po.supplier_status === 'confirmed'
+                      ? 'Confirmed • Pending Receipt'
+                      : 'Awaiting Supplier';
+
+                return (
+                  <View key={po.id} style={styles.card}>
+                    <View style={styles.cardTop}>
+                      <View style={{ flex: 1, paddingRight: 8 }}>
+                        <Text style={styles.cardTitle}>{po.purchase_number}</Text>
+                        <Text style={styles.cardSub}>
+                          {po.supplier_name} • {po.purchase_date}
                         </Text>
-                      ))}
+                      </View>
+                      <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                        <Text style={styles.totalAmount}>
+                          ₱{po.total_amount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                        </Text>
+                        <StatusBadge status={statusBadge} label={statusText} />
+                      </View>
                     </View>
-                  )}
-                  <Text style={styles.cardFooter}>Recorded by {po.created_by_name}</Text>
-                </View>
-              ))
+                    {po.fulfillment_mode === 'supplier_po' && (
+                      <Text style={[styles.cardSub, { marginTop: 6, color: COLORS.secondary }]}>
+                        Delivery: {(po.delivery_status || 'awaiting_confirmation').replace('_', ' ').toUpperCase()}
+                        {po.invoice_number ? ` • Invoice: ${po.invoice_number}` : ''}
+                      </Text>
+                    )}
+                    {po.delivery_notes ? (
+                      <Text
+                        style={[
+                          styles.cardSub,
+                          {
+                            marginTop: 4,
+                            color: po.supplier_status === 'rejected' ? COLORS.danger : COLORS.text,
+                          },
+                        ]}
+                      >
+                        {po.supplier_status === 'rejected' ? 'Rejection Reason: ' : 'Delivery Note: '}
+                        {po.delivery_notes}
+                      </Text>
+                    ) : null}
+                    {po.items && po.items.length > 0 && (
+                      <View style={styles.linesBox}>
+                        {po.items.map((line) => (
+                          <Text key={line.id} style={styles.lineText}>
+                            • {line.item_name}: {po.received_in_inventory ? '+' : ''}
+                            {line.quantity} {line.unit_short_name} @ ₱{line.unit_cost.toFixed(2)} = ₱
+                            {line.total_cost.toFixed(2)}
+                          </Text>
+                        ))}
+                      </View>
+                    )}
+                    {po.supplier_status === 'confirmed' && !po.received_in_inventory && (
+                      <PrimaryButton
+                        title="Mark Received into Inventory"
+                        icon="checkmark-done-outline"
+                        onPress={() => setReceiveTarget(po)}
+                        style={{ marginTop: 10, minHeight: 38, paddingVertical: 8 }}
+                      />
+                    )}
+                    <Text style={styles.cardFooter}>Recorded by {po.created_by_name}</Text>
+                  </View>
+                );
+              })
             )}
           </>
         )}
@@ -348,10 +585,28 @@ export const PurchasesSuppliersScreen: React.FC<{
               Step 1: Pick supplier and delivery date → Step 2: Add items bought → Step 3: Save to add stock.
             </Text>
 
-            <Text style={[styles.cardSub, { marginTop: 10, marginBottom: 6 }]}>Supplier</Text>
+            <Text style={[styles.cardSub, { marginTop: 10, marginBottom: 6 }]}>Fulfillment Mode</Text>
             <FilterChips
               options={[
-                { key: 'none', label: 'Direct / Walk-in' },
+                { key: 'direct_received', label: 'Direct Received (Add Stock Now)' },
+                { key: 'supplier_po', label: 'Send to Supplier Portal' },
+              ]}
+              selected={poFulfillmentMode}
+              onSelect={(k) => {
+                const next = k as 'direct_received' | 'supplier_po';
+                setPoFulfillmentMode(next);
+                if (next === 'supplier_po' && !poSupplierId && suppliers.length > 0) {
+                  setPoSupplierId(suppliers[0].id);
+                }
+              }}
+            />
+
+            <Text style={[styles.cardSub, { marginTop: 6, marginBottom: 6 }]}>Supplier</Text>
+            <FilterChips
+              options={[
+                ...(poFulfillmentMode === 'direct_received'
+                  ? [{ key: 'none', label: 'Direct / Walk-in' }]
+                  : []),
                 ...suppliers.map((s) => ({ key: String(s.id), label: s.name })),
               ]}
               selected={poSupplierId ? String(poSupplierId) : 'none'}
@@ -431,7 +686,11 @@ export const PurchasesSuppliersScreen: React.FC<{
             </View>
 
             <PrimaryButton
-              title="Save Supply Order & Add Stock"
+              title={
+                poFulfillmentMode === 'supplier_po'
+                  ? 'Send Purchase Order to Supplier'
+                  : 'Save Supply Order & Add Stock'
+              }
               icon="checkmark-circle-outline"
               onPress={handleCreatePurchase}
               loading={poSubmitting}
@@ -488,6 +747,96 @@ export const PurchasesSuppliersScreen: React.FC<{
                     {sup.purchases_count} recorded purchase order(s)
                   </Text>
                 </TouchableOpacity>
+              ))
+            )}
+          </>
+        )}
+
+        {tab === 'accounts' && (
+          <>
+            <View style={[styles.cardTop, { marginBottom: 10 }]}>
+              <View style={{ flex: 1, paddingRight: 8 }}>
+                <Text style={styles.cardTitle}>
+                  Supplier Portal Accounts ({supplierAccounts.length})
+                </Text>
+                <Text style={styles.cardSub}>
+                  Provision and manage login access for suppliers.
+                </Text>
+              </View>
+              <PrimaryButton
+                title="+ Account"
+                icon="key-outline"
+                onPress={() => {
+                  setError(null);
+                  setIdempotencyKey(generateIdempotencyKey());
+                  setAccountFormVisible(true);
+                }}
+                style={{ minHeight: 38, paddingVertical: 6 }}
+              />
+            </View>
+
+            {loading && supplierAccounts.length === 0 ? (
+              <SkeletonList count={3} height={92} />
+            ) : supplierAccounts.length === 0 ? (
+              <EmptyState
+                icon="key-outline"
+                title="No supplier portal accounts"
+                subtitle="Create a Supplier Portal account so suppliers can confirm assigned Purchase Orders."
+              />
+            ) : (
+              supplierAccounts.map((acct) => (
+                <View key={acct.id} style={styles.card}>
+                  <View style={styles.cardTop}>
+                    <View style={{ flex: 1, paddingRight: 8 }}>
+                      <Text style={styles.cardTitle}>{acct.name}</Text>
+                      <Text style={styles.cardSub}>
+                        @{acct.username} • {acct.email}
+                      </Text>
+                      {acct.supplier_name ? (
+                        <Text style={[styles.cardSub, { color: COLORS.secondary }]}>
+                          Linked Supplier: {acct.supplier_name}
+                        </Text>
+                      ) : null}
+                    </View>
+                    <StatusBadge status={acct.is_active ? 'Available' : 'Inactive'} />
+                  </View>
+
+                  <View style={styles.accountActionRow}>
+                    <TouchableOpacity
+                      style={styles.smallBtn}
+                      onPress={() => {
+                        setAcctResetTarget(acct);
+                        setAcctNewPass('');
+                        setAcctNewPassConfirm('');
+                        setAcctResetOwnerPass('');
+                        setAcctResetMfa('');
+                      }}
+                    >
+                      <Ionicons name="key-outline" size={16} color={COLORS.secondary} />
+                      <Text style={[styles.smallBtnText, { color: COLORS.secondary }]}>
+                        Reset Password
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.smallBtn}
+                      onPress={() => setAcctStatusTarget(acct)}
+                    >
+                      <Ionicons
+                        name={acct.is_active ? 'ban-outline' : 'checkmark-circle-outline'}
+                        size={16}
+                        color={acct.is_active ? COLORS.danger : COLORS.success}
+                      />
+                      <Text
+                        style={[
+                          styles.smallBtnText,
+                          { color: acct.is_active ? COLORS.danger : COLORS.success },
+                        ]}
+                      >
+                        {acct.is_active ? 'Deactivate' : 'Activate'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
               ))
             )}
           </>
@@ -608,6 +957,179 @@ export const PurchasesSuppliersScreen: React.FC<{
           </View>
         </View>
       </Modal>
+
+      {/* Create Supplier Account Modal */}
+      <Modal
+        visible={accountFormVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setAccountFormVisible(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <ScrollView keyboardShouldPersistTaps="handled">
+              <View style={[styles.cardTop, { marginBottom: 12 }]}>
+                <Text style={styles.cardTitle}>Create Supplier Portal Account</Text>
+                <TouchableOpacity onPress={() => setAccountFormVisible(false)}>
+                  <Ionicons name="close-circle" size={26} color={COLORS.textSecondary} />
+                </TouchableOpacity>
+              </View>
+              <Text style={[styles.cardSub, { marginBottom: 6 }]}>Link to Supplier *</Text>
+              <FilterChips
+                options={suppliers.map((s) => ({ key: String(s.id), label: s.name }))}
+                selected={String(acctSupplierId)}
+                onSelect={(k) => setAcctSupplierId(Number(k))}
+              />
+              <FormField label="Full Name" value={acctName} onChangeText={setAcctName} required />
+              <FormField label="Username" value={acctUsername} onChangeText={setAcctUsername} required />
+              <FormField
+                label="Email"
+                value={acctEmail}
+                onChangeText={setAcctEmail}
+                keyboardType="email-address"
+                required
+              />
+              <FormField
+                label="Phone (Optional)"
+                value={acctPhone}
+                onChangeText={setAcctPhone}
+                keyboardType="phone-pad"
+              />
+              <FormField
+                label="Password (12+ chars, upper/lower/number/symbol)"
+                value={acctPassword}
+                onChangeText={setAcctPassword}
+                secureTextEntry
+                required
+              />
+              <FormField
+                label="Confirm Password"
+                value={acctPasswordConfirm}
+                onChangeText={setAcctPasswordConfirm}
+                secureTextEntry
+                required
+              />
+              <FilterChips
+                options={[
+                  { key: 'active', label: 'Active Immediately' },
+                  { key: 'inactive', label: 'Inactive Initially' },
+                ]}
+                selected={acctActive ? 'active' : 'inactive'}
+                onSelect={(k) => setAcctActive(k === 'active')}
+              />
+              <FormField
+                label="Owner Current Password"
+                value={acctOwnerPassword}
+                onChangeText={setAcctOwnerPassword}
+                secureTextEntry
+                required
+              />
+              {user?.mfa_enabled && (
+                <FormField
+                  label="Authenticator or Backup Code"
+                  value={acctMfaCode}
+                  onChangeText={setAcctMfaCode}
+                  placeholder="123456 or XXXX-XXXX"
+                  required
+                />
+              )}
+              <PrimaryButton
+                title="Create Supplier Account"
+                onPress={handleCreateSupplierAccount}
+                loading={poSubmitting}
+              />
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Reset Supplier Password Modal */}
+      <Modal
+        visible={!!acctResetTarget}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setAcctResetTarget(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <ScrollView keyboardShouldPersistTaps="handled">
+              <View style={[styles.cardTop, { marginBottom: 12 }]}>
+                <Text style={styles.cardTitle}>
+                  Reset Password (@{acctResetTarget?.username})
+                </Text>
+                <TouchableOpacity onPress={() => setAcctResetTarget(null)}>
+                  <Ionicons name="close-circle" size={26} color={COLORS.textSecondary} />
+                </TouchableOpacity>
+              </View>
+              <FormField
+                label="New Password (12+ chars)"
+                value={acctNewPass}
+                onChangeText={setAcctNewPass}
+                secureTextEntry
+                required
+              />
+              <FormField
+                label="Confirm New Password"
+                value={acctNewPassConfirm}
+                onChangeText={setAcctNewPassConfirm}
+                secureTextEntry
+                required
+              />
+              <FormField
+                label="Owner Current Password"
+                value={acctResetOwnerPass}
+                onChangeText={setAcctResetOwnerPass}
+                secureTextEntry
+                required
+              />
+              {user?.mfa_enabled && (
+                <FormField
+                  label="Authenticator or Backup Code"
+                  value={acctResetMfa}
+                  onChangeText={setAcctResetMfa}
+                  placeholder="123456 or XXXX-XXXX"
+                  required
+                />
+              )}
+              <PrimaryButton
+                title="Reset Supplier Password"
+                variant="danger"
+                onPress={handleResetAccountPassword}
+                loading={poSubmitting}
+              />
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      <ConfirmModal
+        visible={!!receiveTarget}
+        title="Confirm Inventory Receipt"
+        message={
+          receiveTarget
+            ? `Mark ${receiveTarget.purchase_number} as received and add its ${receiveTarget.items_count} item line(s) into inventory stock?`
+            : ''
+        }
+        confirmText="Mark Received"
+        loading={poSubmitting}
+        onConfirm={handleMarkReceived}
+        onCancel={() => setReceiveTarget(null)}
+      />
+
+      <ConfirmModal
+        visible={!!acctStatusTarget}
+        title={acctStatusTarget?.is_active ? 'Deactivate Supplier Account?' : 'Activate Supplier Account?'}
+        message={
+          acctStatusTarget?.is_active
+            ? `Deactivating @${acctStatusTarget.username} will sign them out immediately.`
+            : `Allow @${acctStatusTarget?.username} to access the Supplier Portal?`
+        }
+        confirmText={acctStatusTarget?.is_active ? 'Deactivate' : 'Activate'}
+        confirmVariant={acctStatusTarget?.is_active ? 'danger' : 'primary'}
+        loading={poSubmitting}
+        onConfirm={handleToggleAccountStatus}
+        onCancel={() => setAcctStatusTarget(null)}
+      />
     </View>
   );
 };
@@ -658,6 +1180,26 @@ const styles = StyleSheet.create({
     color: COLORS.textMuted,
     fontSize: 11,
     marginTop: 6,
+  },
+  accountActionRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+  },
+  smallBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+  },
+  smallBtnText: {
+    color: COLORS.text,
+    fontSize: 12,
+    fontWeight: '600',
+    marginLeft: 4,
   },
   linesHeader: {
     flexDirection: 'row',

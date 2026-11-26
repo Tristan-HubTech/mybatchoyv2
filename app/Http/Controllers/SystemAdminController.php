@@ -14,6 +14,8 @@ use App\Models\TechnicalSetting;
 use App\Models\User;
 use App\Models\UserActiveSession;
 use App\Services\ActiveSessionManager;
+use App\Services\DependencyAuditService;
+use App\Services\MailTransportGuard;
 use App\Services\PermissionService;
 use App\Services\TechnicalAuditLogger;
 use Illuminate\Http\Request;
@@ -116,10 +118,21 @@ class SystemAdminController extends Controller
             'cacheDriver' => $cacheDriver,
             'logTail' => array_reverse($logTail),
             'techSettings' => TechnicalSetting::current(),
+            'systemInfo' => [
+                'laravel_version' => app()->version(),
+                'php_version' => PHP_VERSION,
+                'environment' => (string) config('app.env'),
+                'app_debug' => (bool) config('app.debug'),
+                'database_driver' => strtoupper((string) DB::connection()->getDriverName()),
+                'session_driver' => (string) config('session.driver'),
+                'mail_mailer' => (string) config('mail.default', 'log'),
+            ],
+            'mailOtpAvailable' => MailTransportGuard::isSafeForOtp(),
+            'mailOtpReason' => MailTransportGuard::unavailableReason(),
         ]);
     }
 
-    public function security(Request $request, ActiveSessionManager $sessions)
+    public function security(Request $request, ActiveSessionManager $sessions, DependencyAuditService $auditService)
     {
         $sessions->pruneExpiredSessions();
 
@@ -165,7 +178,25 @@ class SystemAdminController extends Controller
             'techSettings' => TechnicalSetting::current(),
             'technicalLogs' => $logsQuery->paginate(20)->withQueryString(),
             'activeSessions' => $activeSessions,
+            'dependencyAudit' => $auditService->latestReport(),
         ]);
+    }
+
+    public function runDependencyAudit(Request $request, DependencyAuditService $auditService)
+    {
+        $report = $auditService->runAudit(true, $request, $request->user()?->id);
+
+        $issues = (int) $report['policy_findings_count'] + (int) $report['advisories_count'];
+        $flashKey = $issues > 0 ? 'warning' : 'success';
+        $message = sprintf(
+            'Dependency audit finished (%s): %d locked packages checked, %d policy finding(s), %d advisory finding(s).',
+            (string) $report['advisory_scan_status'],
+            (int) $report['total_locked_packages'],
+            (int) $report['policy_findings_count'],
+            (int) $report['advisories_count']
+        );
+
+        return redirect()->route('sysadmin.security')->with($flashKey, $message);
     }
 
     public function revokeAdminSession(Request $request, User $user, ActiveSessionManager $sessions)

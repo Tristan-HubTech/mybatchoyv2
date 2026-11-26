@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
 use App\Models\User;
+use App\Services\MfaService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -12,6 +13,7 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Password;
+use Laravel\Sanctum\PersonalAccessToken;
 
 class ProfileApiController extends Controller
 {
@@ -40,12 +42,13 @@ class ProfileApiController extends Controller
         ]);
     }
 
-    public function updatePassword(Request $request): JsonResponse
+    public function updatePassword(Request $request, MfaService $mfa): JsonResponse
     {
         $user = $request->user();
         $currentHash = $user->getAuthPassword();
+        $mfaEnabled = $user->hasMfaEnabled();
 
-        $validated = $request->validate([
+        $rules = [
             'current_password' => [
                 'required',
                 'string',
@@ -66,11 +69,30 @@ class ProfileApiController extends Controller
                     }
                 },
             ],
+        ];
+
+        if ($mfaEnabled) {
+            $rules['mfa_code'] = ['required', 'string', 'max:32'];
+        }
+
+        $validated = $request->validate($rules, [
+            'mfa_code.required' => 'Enter your 6-digit Authenticator code or a single-use backup code to change your password.',
         ]);
 
-        $currentTokenId = $user->currentAccessToken()?->id;
+        if ($mfaEnabled) {
+            $mfa->verifyCodeOrBackupCode(
+                $user,
+                $request,
+                (string) $validated['mfa_code'],
+                'password_change',
+                'mfa_code'
+            );
+        }
 
-        DB::transaction(function () use ($user, $validated, $request, $currentTokenId): void {
+        $currentToken = $user->currentAccessToken();
+        $currentTokenId = $currentToken instanceof PersonalAccessToken ? $currentToken->id : null;
+
+        DB::transaction(function () use ($user, $validated, $request, $currentTokenId, $mfaEnabled): void {
             $user->forceFill([
                 'password' => Hash::make($validated['password']),
                 'remember_token' => Str::random(60),
@@ -80,7 +102,14 @@ class ProfileApiController extends Controller
 
             app(\App\Services\ActiveSessionManager::class)->invalidateOtherSessionsExceptApiToken($user, $currentTokenId);
 
-            $this->recordProfileEvent($request, $user, 'profile_password_changed', 'Account password changed by the account owner.');
+            $this->recordProfileEvent(
+                $request,
+                $user,
+                'profile_password_changed',
+                $mfaEnabled
+                    ? 'Account password changed with Authenticator MFA verification.'
+                    : 'Account password changed by the account owner.'
+            );
         });
 
         return response()->json([

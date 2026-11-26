@@ -18,12 +18,14 @@ use App\Http\Controllers\Api\V1\SupplierPortalApiController;
 use App\Http\Controllers\Api\V1\SystemAdminApiController;
 use App\Http\Controllers\Api\V1\TransactionApiController;
 use App\Http\Controllers\BackupController;
+use App\Http\Controllers\MfaController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->name('api.v1.')->group(function () {
     // Public Health & Authentication / Password Recovery
     Route::get('/health', fn () => response()->json(['ok' => true, 'service' => 'mybatchoy-api', 'version' => 'v1']))->name('health');
     Route::post('/auth/login', [AuthApiController::class, 'login'])->name('auth.login');
+    Route::post('/auth/mfa/verify', [AuthApiController::class, 'verifyMfa'])->name('auth.mfa.verify');
     Route::post('/auth/forgot-password', [AuthApiController::class, 'forgotPassword'])->name('auth.forgotPassword');
     Route::post('/auth/reset-password', [AuthApiController::class, 'resetPassword'])->name('auth.resetPassword');
 
@@ -40,6 +42,12 @@ Route::prefix('v1')->name('api.v1.')->group(function () {
         Route::get('/profile', [ProfileApiController::class, 'show'])->name('profile.show');
         Route::put('/profile', [ProfileApiController::class, 'update'])->middleware('idempotent')->name('profile.update');
         Route::put('/profile/password', [ProfileApiController::class, 'updatePassword'])->middleware('idempotent')->name('profile.password');
+        Route::post('/profile/mfa/start', [MfaController::class, 'start'])->name('profile.mfa.start');
+        Route::post('/profile/mfa/verify', [MfaController::class, 'verify'])->name('profile.mfa.verify');
+        Route::post('/profile/mfa/confirm', [MfaController::class, 'confirm'])->name('profile.mfa.confirm');
+        Route::post('/profile/mfa/cancel', [MfaController::class, 'cancel'])->name('profile.mfa.cancel');
+        Route::post('/profile/mfa/backup-codes/regenerate', [MfaController::class, 'regenerateBackupCodes'])->name('profile.mfa.backup-codes.regenerate');
+        Route::delete('/profile/mfa', [MfaController::class, 'disable'])->name('profile.mfa.disable');
 
         // Inventory & Stock Operations (Owner & Staff ONLY — blocked for System Admin & Supplier)
         Route::middleware('role:owner,staff')->group(function () {
@@ -67,6 +75,7 @@ Route::prefix('v1')->name('api.v1.')->group(function () {
             Route::get('/supplier-accounts', [SupplierAccountApiController::class, 'index'])->name('supplier-accounts.index');
             Route::post('/supplier-accounts', [SupplierAccountApiController::class, 'store'])->middleware('idempotent')->name('supplier-accounts.store');
             Route::patch('/supplier-accounts/{supplierAccount}/status', [SupplierAccountApiController::class, 'updateStatus'])->middleware('idempotent')->name('supplier-accounts.status');
+            Route::put('/supplier-accounts/{supplierAccount}/password', [SupplierAccountApiController::class, 'resetPassword'])->middleware('idempotent')->name('supplier-accounts.password');
 
             // Exceptional System Admin Access Authorizations (Owner only)
             Route::get('/access-requests', [BusinessAccessRequestApiController::class, 'index'])->name('access.index');
@@ -87,6 +96,7 @@ Route::prefix('v1')->name('api.v1.')->group(function () {
             Route::get('/purchases', [PurchaseApiController::class, 'index'])->name('purchases.index');
             Route::get('/purchases/{purchase}', [PurchaseApiController::class, 'show'])->name('purchases.show');
             Route::post('/purchases', [PurchaseApiController::class, 'store'])->middleware('idempotent')->name('purchases.store');
+            Route::post('/purchases/{purchase}/receive', [PurchaseApiController::class, 'markReceived'])->middleware('idempotent')->name('purchases.receive');
 
             // Reports & CSV Export
             Route::get('/reports', [ReportApiController::class, 'index'])->name('reports.index');

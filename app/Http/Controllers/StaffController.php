@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\AuditLog;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\MfaService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -129,14 +130,34 @@ class StaffController extends Controller
         return redirect()->route('owner.staff.index')->with('success', 'Staff account status updated.');
     }
 
-    public function resetPassword(Request $request, int $staff)
+    public function resetPassword(Request $request, int $staff, MfaService $mfa)
     {
         $staffMember = $this->findStaff($staff);
-        $validated = $request->validate([
+        $actor = $request->user();
+        $mfaEnabled = (bool) $actor?->hasMfaEnabled();
+
+        $rules = [
             'password' => ['required', 'string', Password::min(12)->letters()->mixedCase()->numbers()->symbols(), 'confirmed'],
+        ];
+        if ($mfaEnabled) {
+            $rules['mfa_code'] = ['required', 'string', 'max:32'];
+        }
+
+        $validated = $request->validate($rules, [
+            'mfa_code.required' => 'Enter your 6-digit Authenticator code or a single-use backup code to reset this staff password.',
         ]);
 
-        DB::transaction(function () use ($staffMember, $validated, $request): void {
+        if ($mfaEnabled && $actor) {
+            $mfa->verifyCodeOrBackupCode(
+                $actor,
+                $request,
+                (string) $validated['mfa_code'],
+                'staff_password_reset',
+                'mfa_code'
+            );
+        }
+
+        DB::transaction(function () use ($staffMember, $validated, $request, $mfaEnabled): void {
             $staffMember->forceFill([
                 'password' => Hash::make($validated['password']),
                 'remember_token' => Str::random(60),
@@ -144,7 +165,14 @@ class StaffController extends Controller
 
             DB::table('password_resets')->where('email', $staffMember->email)->delete();
             app(\App\Services\ActiveSessionManager::class)->invalidateAllForUser($staffMember);
-            $this->recordAccountChange($request, $staffMember, 'staff_password_reset', 'Staff password reset by an owner.');
+            $this->recordAccountChange(
+                $request,
+                $staffMember,
+                'staff_password_reset',
+                $mfaEnabled
+                    ? 'Staff password reset by an owner (MFA verified).'
+                    : 'Staff password reset by an owner.'
+            );
         });
 
         return redirect()->route('owner.staff.edit', $staffMember)->with('success', 'Staff password reset.');

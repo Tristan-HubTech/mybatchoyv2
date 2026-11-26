@@ -194,7 +194,7 @@
     <!-- Recent Purchases & Stock Activity -->
     <div class="row g-3">
         <div class="col-lg-6">
-            <x-table-card title="Recent Purchases" :actionUrl="route('owner.purchases.index')" actionLabel="View All &rarr;">
+            <x-table-card title="Recent Purchases" :actionUrl="route('owner.purchases.index')" actionLabel="View All →">
                 @if ($recentPurchases->isEmpty())
                     <x-empty-state title="No recent purchases" description="No supplier orders matched this date range." />
                 @else
@@ -225,7 +225,7 @@
         </div>
 
         <div class="col-lg-6">
-            <x-table-card title="Recent Stock Movements" :actionUrl="route('owner.transactions.index')" actionLabel="View All &rarr;">
+            <x-table-card title="Recent Stock Movements" :actionUrl="route('owner.transactions.index')" actionLabel="View All →">
                 @if ($recentTransactions->isEmpty())
                     <x-empty-state title="No stock movements" description="No stock additions or removals matched this date range." />
                 @else

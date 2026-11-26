@@ -9,6 +9,7 @@ use App\Models\InventoryCategory;
 use App\Models\InventoryItem;
 use App\Models\InventoryTransaction;
 use App\Models\Unit;
+use App\Services\StockNotificationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -125,6 +126,8 @@ class InventoryApiController extends Controller
             return $item->load(['category', 'unit']);
         });
 
+        StockNotificationService::clearStockCache();
+
         return response()->json([
             'message' => 'Inventory item created successfully.',
             'item' => self::formatItem($item),
@@ -148,6 +151,8 @@ class InventoryApiController extends Controller
                 'user_agent' => $request->userAgent(),
             ]);
         });
+
+        StockNotificationService::clearStockCache();
 
         return response()->json([
             'message' => 'Inventory item updated successfully.',

@@ -3,16 +3,18 @@
 namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
+use App\Models\AuditLog;
 use App\Models\BusinessSetting;
 use App\Models\TechnicalSetting;
 use App\Models\User;
 use App\Services\ActiveSessionManager;
+use App\Services\MfaService;
 use App\Services\TechnicalAuditLogger;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\RateLimiter;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 class LoginController extends Controller
@@ -23,13 +25,18 @@ class LoginController extends Controller
 
     private const DECAY_SECONDS = 900;
 
+    private const LOGIN_MFA_SESSION_KEY = '_eb_login_mfa';
+
+    private const LOGIN_MFA_TTL_SECONDS = 300;
+
     public function __construct()
     {
         $this->middleware('guest')->except('logout');
     }
 
-    public function showLoginForm()
+    public function showLoginForm(Request $request)
     {
+        $request->session()->forget(self::LOGIN_MFA_SESSION_KEY);
         $businessSettings = ActiveSessionManager::hasTable('business_settings') ? BusinessSetting::current() : null;
 
         return view('auth.login', [
@@ -64,8 +71,9 @@ class LoginController extends Controller
         }
 
         $user = $this->resolveAuthenticatedUser($identifier, $password);
+        $supplierBlocked = $user && $this->isSupplierAccessBlocked($user);
 
-        if (!$user || !$user->is_active) {
+        if (!$user || !$user->is_active || $supplierBlocked) {
             RateLimiter::hit($usernameKey, $decaySeconds);
             RateLimiter::hit($ipKey, $decaySeconds);
             TechnicalAuditLogger::record($request, $user?->id, 'security', 'login_failed', "Failed web login attempt for identifier [{$identifier}].");
@@ -75,18 +83,155 @@ class LoginController extends Controller
             ]);
         }
 
+        RateLimiter::clear($usernameKey);
+        RateLimiter::clear($ipKey);
+
+        if ($user->hasMfaEnabled()) {
+            $intended = $request->session()->get('url.intended');
+            $request->session()->regenerate(true);
+            $request->session()->put(self::LOGIN_MFA_SESSION_KEY, [
+                'user_id' => $user->id,
+                'remember' => $remember,
+                'expires_at' => now()->addSeconds(self::LOGIN_MFA_TTL_SECONDS)->timestamp,
+                'intended' => $intended,
+            ]);
+
+            TechnicalAuditLogger::record(
+                $request,
+                $user->id,
+                'security',
+                'login_mfa_challenge',
+                "MFA verification challenge issued for web login of {$user->username}.",
+                User::class,
+                $user->id
+            );
+
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'mfa_required' => true,
+                    'redirect_url' => route('login.mfa'),
+                ]);
+            }
+
+            return redirect()->route('login.mfa');
+        }
+
         $sessions->claimForWeb($user, $request, function () use ($user, $remember, $request): void {
             Auth::guard('web')->login($user, $remember);
             $request->session()->regenerate();
         });
 
-        RateLimiter::clear($usernameKey);
-        RateLimiter::clear($ipKey);
-
         $user->update(['last_login_at' => now()]);
         TechnicalAuditLogger::record($request, $user->id, 'security', 'login_success', "User {$user->username} ({$user->roleName()}) logged in via web.");
 
+        if ($user->requiresMfaEnrollment()) {
+            return redirect()
+                ->route('profile.show', ['setup_mfa' => 1])
+                ->with('warning', 'Multi-factor authentication setup is required before accessing the portal.');
+        }
+
         return redirect()->intended($this->redirectTo());
+    }
+
+    public function showMfaChallengeForm(Request $request)
+    {
+        $challenge = $this->resolvePendingMfaChallenge($request);
+        if (!$challenge) {
+            $request->session()->forget(self::LOGIN_MFA_SESSION_KEY);
+
+            return redirect()->route('login')->withErrors([
+                'username' => 'Your MFA verification session expired. Sign in again to continue.',
+            ]);
+        }
+
+        $businessSettings = ActiveSessionManager::hasTable('business_settings') ? BusinessSetting::current() : null;
+
+        return view('auth.mfa-challenge', [
+            'businessSettings' => $businessSettings,
+            'challengeUsername' => $challenge['user']->username,
+        ]);
+    }
+
+    public function verifyMfaChallenge(Request $request, ActiveSessionManager $sessions, MfaService $mfa)
+    {
+        $validated = $request->validate([
+            'code' => 'required|string|max:32',
+        ]);
+
+        $challenge = $this->resolvePendingMfaChallenge($request);
+        if (!$challenge) {
+            $request->session()->forget(self::LOGIN_MFA_SESSION_KEY);
+
+            return redirect()->route('login')->withErrors([
+                'username' => 'Your MFA verification session expired. Sign in again to continue.',
+            ]);
+        }
+
+        /** @var User $user */
+        $user = $challenge['user'];
+        $remember = (bool) $challenge['remember'];
+        $intended = $challenge['intended'] ?? null;
+
+        if (!$user->hasMfaEnabled()) {
+            $request->session()->forget(self::LOGIN_MFA_SESSION_KEY);
+
+            return redirect()->route('login')->withErrors([
+                'username' => 'MFA state changed. Sign in again to continue.',
+            ]);
+        }
+
+        $mfaResult = DB::transaction(function () use ($mfa, $user, $request, $validated, $sessions, $remember): array {
+            $verified = $mfa->verifyCodeOrBackupCode($user, $request, (string) $validated['code'], 'login', 'code');
+
+            $sessions->claimForWeb($user, $request, function () use ($user, $remember, $request): void {
+                Auth::guard('web')->login($user, $remember);
+                $request->session()->regenerate();
+            });
+
+            return $verified;
+        });
+
+        $request->session()->forget(self::LOGIN_MFA_SESSION_KEY);
+        $user->forceFill(['last_login_at' => now()])->save();
+
+        AuditLog::create([
+            'user_id' => $user->id,
+            'action' => 'login_mfa_verified',
+            'model_type' => User::class,
+            'model_id' => $user->id,
+            'details' => "Web login completed after MFA ({$mfaResult['method']}).",
+            'ip_address' => $request->ip(),
+            'user_agent' => $request->userAgent(),
+        ]);
+
+        TechnicalAuditLogger::record(
+            $request,
+            $user->id,
+            'security',
+            'login_success',
+            "User {$user->username} ({$user->roleName()}) logged in via web with MFA ({$mfaResult['method']})."
+        );
+
+        $redirect = is_string($intended) && $intended !== ''
+            ? redirect()->to($intended)
+            : redirect()->route($user->dashboardRouteName());
+
+        if ($mfaResult['method'] === 'backup_code') {
+            $remaining = $mfaResult['remaining_backup_codes'];
+            $redirect->with(
+                'warning',
+                "Signed in using a single-use backup recovery code. {$remaining} backup recovery " . ($remaining === 1 ? 'code remains' : 'codes remain') . '.'
+            );
+        }
+
+        return $redirect;
+    }
+
+    public function cancelMfaChallenge(Request $request)
+    {
+        $request->session()->forget(self::LOGIN_MFA_SESSION_KEY);
+
+        return redirect()->route('login');
     }
 
     public function logout(Request $request, ActiveSessionManager $sessions)
@@ -116,7 +261,7 @@ class LoginController extends Controller
     private function resolveAuthenticatedUser(string $identifier, string $password): ?User
     {
         if (filter_var($identifier, FILTER_VALIDATE_EMAIL) !== false) {
-            $emailUser = User::with('role')
+            $emailUser = User::with('role', 'supplier')
                 ->where('email', mb_strtolower($identifier))
                 ->first();
 
@@ -125,7 +270,7 @@ class LoginController extends Controller
             }
         }
 
-        $usernameUser = User::with('role')
+        $usernameUser = User::with('role', 'supplier')
             ->where('username', $identifier)
             ->first();
 
@@ -134,6 +279,47 @@ class LoginController extends Controller
         }
 
         return null;
+    }
+
+    /**
+     * @return array{user: User, remember: bool, intended: mixed}|null
+     */
+    private function resolvePendingMfaChallenge(Request $request): ?array
+    {
+        $pending = $request->session()->get(self::LOGIN_MFA_SESSION_KEY);
+        if (!is_array($pending)) {
+            return null;
+        }
+
+        $expiresAt = (int) ($pending['expires_at'] ?? 0);
+        if ($expiresAt < now()->timestamp) {
+            return null;
+        }
+
+        $userId = (int) ($pending['user_id'] ?? 0);
+        if ($userId <= 0) {
+            return null;
+        }
+
+        $user = User::with('role', 'supplier')->whereKey($userId)->first();
+        if (!$user || !$user->is_active || $this->isSupplierAccessBlocked($user)) {
+            return null;
+        }
+
+        return [
+            'user' => $user,
+            'remember' => (bool) ($pending['remember'] ?? false),
+            'intended' => $pending['intended'] ?? null,
+        ];
+    }
+
+    private function isSupplierAccessBlocked(User $user): bool
+    {
+        if (!$user->isSupplier()) {
+            return false;
+        }
+
+        return !$user->supplier_id || !$user->supplier()->where('is_active', true)->exists();
     }
 
     private function usernameRateLimitKey(string $username): string

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Image,
   RefreshControl,
@@ -12,7 +12,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../services/api';
 import { COLORS } from '../theme/colors';
-import { InventoryItemModel, StockTransactionModel } from '../types/models';
+import { InventoryItemModel, PendingCounts, StockTransactionModel } from '../types/models';
 import {
   BannerMessage,
   EmptyState,
@@ -30,7 +30,7 @@ const RANGE_OPTIONS = [
   { key: 'this_month', label: 'This Month' },
 ];
 
-type QuickTxMode = 'history' | 'stock_in' | 'stock_out' | 'adjustment' | 'spoilage';
+type QuickTxMode = 'history' | 'stock_in' | 'stock_out' | 'adjustment' | 'spoilage' | 'requests';
 
 const txLabel = (type: string) => {
   switch (type) {
@@ -59,17 +59,19 @@ function formatTxDate(iso?: string | null): string {
 }
 
 export const DashboardScreen: React.FC<{
-  onNavigateTab: (tab: string) => void;
+  onNavigateTab: (tab: string, subTab?: string) => void;
   onQuickTransaction?: (mode: QuickTxMode, itemId?: number) => void;
   showWelcomeCard?: boolean;
   onOpenGuide?: () => void;
   onDismissGuide?: () => void;
+  isFocused?: boolean;
 }> = ({
   onNavigateTab,
   onQuickTransaction,
   showWelcomeCard,
   onOpenGuide,
   onDismissGuide,
+  isFocused = true,
 }) => {
   const { user } = useAuth();
   const [range, setRange] = useState<string>('7days');
@@ -77,6 +79,7 @@ export const DashboardScreen: React.FC<{
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<any>(null);
+  const hasLoadedRef = useRef(false);
 
   const loadDashboard = useCallback(
     async (isRefresh = false) => {
@@ -85,7 +88,8 @@ export const DashboardScreen: React.FC<{
       setError(null);
 
       try {
-        const res = await apiRequest('/dashboard', { params: { range } });
+        const res = await apiRequest('/dashboard', { params: { range }, skipCache: isRefresh });
+        hasLoadedRef.current = true;
         setData(res);
       } catch (err: any) {
         setError(err?.message || 'Failed to load dashboard.');
@@ -98,11 +102,26 @@ export const DashboardScreen: React.FC<{
   );
 
   useEffect(() => {
-    loadDashboard();
-  }, [loadDashboard]);
+    if (isFocused) {
+      loadDashboard(hasLoadedRef.current);
+    }
+  }, [loadDashboard, isFocused]);
 
   const isOwner = user?.role === 'owner';
   const summary = data?.summary || {};
+  const pendingCounts: PendingCounts = data?.pending_counts || {
+    adjustments: 0,
+    supplier_pos: 0,
+    confirmed_po_receipts: 0,
+    access_requests: 0,
+    staff_requests: 0,
+  };
+  const totalOwnerPending =
+    pendingCounts.adjustments +
+    pendingCounts.supplier_pos +
+    pendingCounts.confirmed_po_receipts +
+    pendingCounts.access_requests +
+    pendingCounts.staff_requests;
   const urgentItems: InventoryItemModel[] = data?.urgent_items || [];
   const recentTransactions: StockTransactionModel[] = data?.recent_transactions || [];
   const recentPurchases: any[] = data?.recent_purchases || [];
@@ -296,8 +315,12 @@ export const DashboardScreen: React.FC<{
                 }
               >
                 <Ionicons name="create-outline" size={20} color={COLORS.secondary} />
-                <Text style={styles.quickTileLabel}>Correct Stock</Text>
-                <Text style={styles.quickTileHint}>After counting</Text>
+                <Text style={styles.quickTileLabel}>
+                  {isOwner ? 'Correct Stock' : 'Request Count'}
+                </Text>
+                <Text style={styles.quickTileHint}>
+                  {isOwner ? 'After counting' : 'Owner approval'}
+                </Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.quickActionTile, { borderColor: COLORS.danger }]}
@@ -355,6 +378,86 @@ export const DashboardScreen: React.FC<{
               </Text>
             )}
           </View>
+
+          {!isOwner && (summary.pending_adjustment_requests ?? 0) > 0 && (
+            <TouchableOpacity
+              style={[styles.sectionCard, { borderColor: COLORS.warning }]}
+              onPress={() =>
+                onQuickTransaction ? onQuickTransaction('requests') : onNavigateTab('transactions', 'requests')
+              }
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.sectionTitle}>Pending Count Requests</Text>
+                  <Text style={styles.attentionText}>
+                    You have {summary.pending_adjustment_requests} request(s) waiting for Owner review.
+                  </Text>
+                </View>
+                <Text style={styles.viewAllLink}>View →</Text>
+              </View>
+            </TouchableOpacity>
+          )}
+
+          {isOwner && totalOwnerPending > 0 && (
+            <View style={[styles.sectionCard, { borderColor: COLORS.secondary }]}>
+              <Text style={styles.sectionTitle}>Pending Business Actions ({totalOwnerPending})</Text>
+              {pendingCounts.adjustments > 0 && (
+                <TouchableOpacity
+                  style={styles.chartRow}
+                  onPress={() => onNavigateTab('staff', 'adjustments')}
+                >
+                  <Text style={styles.chartLabel}>Stock Count / Adjustment Requests</Text>
+                  <Text style={[styles.chartChip, { color: COLORS.warning }]}>
+                    {pendingCounts.adjustments} pending →
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {pendingCounts.confirmed_po_receipts > 0 && (
+                <TouchableOpacity
+                  style={styles.chartRow}
+                  onPress={() => onNavigateTab('purchases', 'purchases')}
+                >
+                  <Text style={styles.chartLabel}>Confirmed POs Ready to Receive</Text>
+                  <Text style={[styles.chartChip, { color: COLORS.success }]}>
+                    {pendingCounts.confirmed_po_receipts} ready →
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {pendingCounts.supplier_pos > 0 && (
+                <TouchableOpacity
+                  style={styles.chartRow}
+                  onPress={() => onNavigateTab('purchases', 'purchases')}
+                >
+                  <Text style={styles.chartLabel}>Awaiting Supplier PO Confirmation</Text>
+                  <Text style={[styles.chartChip, { color: COLORS.secondary }]}>
+                    {pendingCounts.supplier_pos} awaiting →
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {pendingCounts.access_requests > 0 && (
+                <TouchableOpacity
+                  style={styles.chartRow}
+                  onPress={() => onNavigateTab('staff', 'access')}
+                >
+                  <Text style={styles.chartLabel}>Admin Business Access Requests</Text>
+                  <Text style={[styles.chartChip, { color: COLORS.danger }]}>
+                    {pendingCounts.access_requests} pending →
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {pendingCounts.staff_requests > 0 && (
+                <TouchableOpacity
+                  style={styles.chartRow}
+                  onPress={() => onNavigateTab('staff', 'staff')}
+                >
+                  <Text style={styles.chartLabel}>Staff Accounts Awaiting Activation</Text>
+                  <Text style={[styles.chartChip, { color: COLORS.warning }]}>
+                    {pendingCounts.staff_requests} inactive →
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
 
           {movementChart && movementChart.labels?.length > 0 && (
             <View style={styles.sectionCard}>

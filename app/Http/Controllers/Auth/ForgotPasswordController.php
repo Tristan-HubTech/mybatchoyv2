@@ -172,6 +172,8 @@ class ForgotPasswordController extends Controller
             ])->save();
 
             DB::table('password_resets')->where('email', $email)->delete();
+            \App\Models\OwnerMfaChallenge::where('user_id', $user->id)->whereNull('used_at')->delete();
+            \Illuminate\Support\Facades\Cache::forget("mfa:enrollment:user:{$user->id}");
             app(\App\Services\ActiveSessionManager::class)->invalidateAllForUser($user);
             AuditLog::create([
                 'user_id' => $user->id,

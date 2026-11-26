@@ -16,6 +16,7 @@ class Kernel extends ConsoleKernel
     protected function schedule(Schedule $schedule)
     {
         $schedule->command('app:prune-technical-retention')->daily();
+        $schedule->command('security:audit-dependencies')->weekly();
     }
 
     /**

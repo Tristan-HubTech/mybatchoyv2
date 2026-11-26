@@ -52,33 +52,41 @@
                 <button type="button" class="btn btn-sm btn-outline-warning" id="addPurchaseLineBtn">+ Add Another Item</button>
             </div>
 
+            @php
+                $oldItems = old('items');
+                $lineRows = is_array($oldItems) && count($oldItems) > 0
+                    ? array_values($oldItems)
+                    : [['inventory_item_id' => '', 'quantity' => '', 'unit_cost' => '']];
+            @endphp
             <div id="purchaseLinesContainer" class="d-flex flex-column gap-3">
-                <div class="border border-border rounded-3 p-3 purchase-line-row" style="background: #141414;">
-                    <div class="row g-3 align-items-end">
-                        <div class="col-md-5">
-                            <label class="form-label">Item <span class="required-star">*</span></label>
-                            <select name="items[0][inventory_item_id]" class="form-select purchase-item-select" required>
-                                <option value="">Choose an item...</option>
-                                @foreach ($items as $item)
-                                    <option value="{{ $item->id }}">{{ $item->name }} ({{ $item->unit?->short_name ?? 'unit' }})</option>
-                                @endforeach
-                            </select>
-                        </div>
-                        <div class="col-md-2">
-                            <label class="form-label">Quantity <span class="required-star">*</span></label>
-                            <input type="number" step="0.001" min="0.01" name="items[0][quantity]" class="form-control purchase-qty" placeholder="0" required>
-                        </div>
-                        <div class="col-md-3">
-                            <label class="form-label">Unit Cost (₱) <span class="required-star">*</span></label>
-                            <input type="number" step="0.01" min="0" name="items[0][unit_cost]" class="form-control purchase-cost" placeholder="0.00" required>
-                        </div>
-                        <div class="col-md-2 text-md-end">
-                            <small class="muted d-block">Line Total</small>
-                            <strong class="text-warning purchase-line-total">₱0.00</strong>
-                            <button type="button" class="btn btn-sm btn-outline-danger mt-1 d-none remove-line-btn">Remove</button>
+                @foreach ($lineRows as $idx => $lineRow)
+                    <div class="border border-border rounded-3 p-3 purchase-line-row" style="background: #141414;">
+                        <div class="row g-3 align-items-end">
+                            <div class="col-md-5">
+                                <label class="form-label">Item <span class="required-star">*</span></label>
+                                <select name="items[{{ $idx }}][inventory_item_id]" class="form-select purchase-item-select" required>
+                                    <option value="">Choose an item...</option>
+                                    @foreach ($items as $item)
+                                        <option value="{{ $item->id }}" @selected((string) ($lineRow['inventory_item_id'] ?? '') === (string) $item->id)>{{ $item->name }} ({{ $item->unit?->short_name ?? 'unit' }})</option>
+                                    @endforeach
+                                </select>
+                            </div>
+                            <div class="col-md-2">
+                                <label class="form-label">Quantity <span class="required-star">*</span></label>
+                                <input type="number" step="0.001" min="0.01" name="items[{{ $idx }}][quantity]" class="form-control purchase-qty" value="{{ $lineRow['quantity'] ?? '' }}" placeholder="0" required>
+                            </div>
+                            <div class="col-md-3">
+                                <label class="form-label">Unit Cost (₱) <span class="required-star">*</span></label>
+                                <input type="number" step="0.01" min="0" name="items[{{ $idx }}][unit_cost]" class="form-control purchase-cost" value="{{ $lineRow['unit_cost'] ?? '' }}" placeholder="0.00" required>
+                            </div>
+                            <div class="col-md-2 text-md-end">
+                                <small class="muted d-block">Line Total</small>
+                                <strong class="text-warning purchase-line-total">₱0.00</strong>
+                                <button type="button" class="btn btn-sm btn-outline-danger mt-1 {{ count($lineRows) <= 1 ? 'd-none' : '' }} remove-line-btn">Remove</button>
+                            </div>
                         </div>
                     </div>
-                </div>
+                @endforeach
             </div>
 
             <div class="row g-3 mt-1">

@@ -9,6 +9,7 @@ use App\Http\Controllers\BusinessAccessRequestController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\InventoryItemController;
 use App\Http\Controllers\InventorySettingsController;
+use App\Http\Controllers\MfaController;
 use App\Http\Controllers\OwnerSupplierAccountController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\PurchaseController;
@@ -33,6 +34,9 @@ Route::redirect('/menu', '/login')->name('menu');
 Route::middleware('guest')->group(function () {
     Route::get('/login', [LoginController::class, 'showLoginForm'])->name('login');
     Route::post('/login', [LoginController::class, 'login']);
+    Route::get('/login/mfa', [LoginController::class, 'showMfaChallengeForm'])->name('login.mfa');
+    Route::post('/login/mfa', [LoginController::class, 'verifyMfaChallenge'])->name('login.mfa.verify');
+    Route::post('/login/mfa/cancel', [LoginController::class, 'cancelMfaChallenge'])->name('login.mfa.cancel');
 
     Route::get('/forgot-password', [ForgotPasswordController::class, 'showLinkRequestForm'])->name('password.request');
     Route::post('/forgot-password', [ForgotPasswordController::class, 'sendResetCode'])->name('password.email');
@@ -46,6 +50,12 @@ Route::middleware(['auth', 'active', 'auth.session'])->group(function () {
     Route::get('/profile', [ProfileController::class, 'show'])->name('profile.show');
     Route::put('/profile', [ProfileController::class, 'update'])->name('profile.update');
     Route::put('/profile/password', [ProfileController::class, 'updatePassword'])->name('profile.password');
+    Route::post('/profile/mfa/start', [MfaController::class, 'start'])->name('profile.mfa.start');
+    Route::post('/profile/mfa/verify', [MfaController::class, 'verify'])->name('profile.mfa.verify');
+    Route::post('/profile/mfa/confirm', [MfaController::class, 'confirm'])->name('profile.mfa.confirm');
+    Route::post('/profile/mfa/cancel', [MfaController::class, 'cancel'])->name('profile.mfa.cancel');
+    Route::post('/profile/mfa/backup-codes/regenerate', [MfaController::class, 'regenerateBackupCodes'])->name('profile.mfa.backup-codes.regenerate');
+    Route::delete('/profile/mfa', [MfaController::class, 'disable'])->name('profile.mfa.disable');
 
     Route::middleware('role:owner')->group(function () {
         Route::get('/owner/dashboard', [DashboardController::class, 'ownerDashboard'])->name('owner.dashboard');
@@ -121,6 +131,7 @@ Route::middleware(['auth', 'active', 'auth.session'])->group(function () {
         Route::get('/owner/reports/export', [ReportController::class, 'exportCsv'])->name('owner.reports.export');
         Route::get('/owner/backup', [BackupController::class, 'index'])->name('owner.backup.index');
         Route::post('/owner/backup/download', [BackupController::class, 'downloadBackup'])->name('owner.backup.download');
+        Route::post('/owner/backup/restore', [BackupController::class, 'restoreBackup'])->name('owner.backup.restore');
     });
 
     Route::middleware('role:staff')->group(function () {
@@ -145,6 +156,7 @@ Route::middleware(['auth', 'active', 'auth.session'])->group(function () {
         Route::get('/health', [SystemAdminController::class, 'health'])->name('health');
         Route::get('/security', [SystemAdminController::class, 'security'])->name('security');
         Route::put('/security/config', [SystemAdminController::class, 'updateSecurityConfig'])->name('security.update');
+        Route::post('/security/dependency-audit', [SystemAdminController::class, 'runDependencyAudit'])->name('security.dependency-audit');
         Route::post('/security/sessions/{user}/revoke', [SystemAdminController::class, 'revokeAdminSession'])->name('security.sessions.revoke');
         Route::get('/backup', [BackupController::class, 'index'])->name('backup');
         Route::post('/backup/download', [BackupController::class, 'downloadBackup'])->name('backup.download');
