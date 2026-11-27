@@ -762,7 +762,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             Install the MyBatchoy Android companion app directly from this server — no GitHub account or release page needed. Scanning the QR code or pressing Download starts the <strong>mybatchoy.apk</strong> download automatically.
                         </p>
 
-                        <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+                        <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
                             <a href="{{ $apkUrl }}" download="mybatchoy.apk" class="btn btn-primary">
                                 Download Android APK
                             </a>
@@ -770,25 +770,9 @@ document.addEventListener('DOMContentLoaded', function () {
                                 <span class="small" style="color: #BDBDBD;">Updated {{ $apkMeta['updated_at'] }}</span>
                             @endif
                         </div>
-
-                        <form method="POST" action="{{ route('owner.settings.apk.upload') }}" enctype="multipart/form-data" class="p-3 rounded-3" style="background: #141414; border: 1px solid #2C2C2C;" data-settings-form data-safe-submit>
-                            @csrf
-                            <label for="apk-upload-input" class="form-label small mb-1">
-                                {{ $apkMeta['exists'] ? 'Replace Hosted APK File (mybatchoy.apk)' : 'Upload Built Android APK (mybatchoy.apk)' }}
-                            </label>
-                            <div class="d-flex flex-wrap gap-2 align-items-center">
-                                <input id="apk-upload-input" type="file" name="apk_file" accept=".apk,application/vnd.android.package-archive" class="form-control form-control-sm @error('apk_file') is-invalid @enderror" style="max-width: 340px;" required>
-                                <button type="submit" class="btn btn-sm btn-warning" data-loading-label="Uploading APK...">
-                                    Upload APK
-                                </button>
-                            </div>
-                            @error('apk_file')
-                                <div class="text-danger small mt-1">{{ $message }}</div>
-                            @enderror
-                            <div class="form-text mt-1">
-                                Upload your built Android installer package here, or ask your System Administrator to configure an external download link. Direct link: <code>{{ $qrApkUrl }}</code>
-                            </div>
-                        </form>
+                        <div class="small" style="color: #9E9E9E;">
+                            Direct APK link: <code>{{ $qrApkUrl }}</code>
+                        </div>
                     </div>
                     <div class="text-center mx-auto mx-md-0">
                         <div
